@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
 new file mode 100644
-index 0000000..19d087e
+index 0000000..0e9a6b1
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,196 @@
 +import Foundation
 +import UIKit
 +
@@ -21,6 +21,7 @@ index 0000000..19d087e
 +    private weak var previousKeyWindow: UIWindow?
 +    private var activated = false
 +    private var lastTapTime: CFTimeInterval = 0.0
++    private var presentRetries = 0
 +
 +    private init() {
 +    }
@@ -52,13 +53,30 @@ index 0000000..19d087e
 +        }
 +    }
 +
++    private func activeWindowScene() -> UIWindowScene? {
++        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
++    }
++
 +    private func presentCover() {
 +        if self.window != nil {
 +            return
 +        }
++        // A scene is normally ready by the time this is called; on a cold-launch race it may not be yet,
++        // so retry briefly rather than fall back to the deprecated screen-based window API.
++        guard let scene = self.activeWindowScene() else {
++            if self.presentRetries < 40 {
++                self.presentRetries += 1
++                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
++                    self?.presentCover()
++                }
++            }
++            return
++        }
++        self.presentRetries = 0
 +        self.tapCount = 0
-+        self.previousKeyWindow = UIApplication.shared.windows.first(where: { $0.isKeyWindow })
-+        let window = UIWindow(frame: UIScreen.main.bounds)
++        self.previousKeyWindow = scene.windows.first(where: { $0.isKeyWindow })
++        let window = UIWindow(windowScene: scene)
 +        window.windowLevel = UIWindow.Level(rawValue: 1000000.0)
 +        window.backgroundColor = .black
 +        let controller = HBOLTStealthCoverController()
