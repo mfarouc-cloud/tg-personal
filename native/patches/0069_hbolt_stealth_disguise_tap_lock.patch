@@ -1,0 +1,199 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+new file mode 100644
+index 0000000..19d087e
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+@@ -0,0 +1,178 @@
++import Foundation
++import UIKit
++
++// HBOLT 0069: "Stealth" disguise lock. On launch, and whenever the app returns from the background,
++// the whole app is covered by a plain screen that shows only the app's glowing-ball icon on black.
++// Anyone who opens the phone sees just that — they can't tell what the app is, and can't use it.
++// Tapping the centre (on the ball) 5 times in a row reveals the real app. The tap count is the secret;
++// nobody gets in without knowing it. A generous centred tap target means the owner is never locked out.
++public final class HBOLTStealthLock {
++    public static let shared = HBOLTStealthLock()
++
++    private let requiredTaps = 5
++    private var tapCount = 0
++    private var window: UIWindow?
++    private weak var previousKeyWindow: UIWindow?
++    private var activated = false
++    private var lastTapTime: CFTimeInterval = 0.0
++
++    private init() {
++    }
++
++    /// Turn the stealth cover on for this launch. Safe to call more than once.
++    public func activate() {
++        let run: () -> Void = { [weak self] in
++            guard let self = self, !self.activated else {
++                return
++            }
++            self.activated = true
++            NotificationCenter.default.addObserver(self, selector: #selector(self.lockNow), name: UIApplication.didEnterBackgroundNotification, object: nil)
++            self.presentCover()
++        }
++        if Thread.isMainThread {
++            run()
++        } else {
++            DispatchQueue.main.async(execute: run)
++        }
++    }
++
++    @objc private func lockNow() {
++        if Thread.isMainThread {
++            self.presentCover()
++        } else {
++            DispatchQueue.main.async {
++                self.presentCover()
++            }
++        }
++    }
++
++    private func presentCover() {
++        if self.window != nil {
++            return
++        }
++        self.tapCount = 0
++        self.previousKeyWindow = UIApplication.shared.windows.first(where: { $0.isKeyWindow })
++        let window = UIWindow(frame: UIScreen.main.bounds)
++        window.windowLevel = UIWindow.Level(rawValue: 1000000.0)
++        window.backgroundColor = .black
++        let controller = HBOLTStealthCoverController()
++        controller.onCenterTap = { [weak self] in
++            self?.registerTap()
++        }
++        window.rootViewController = controller
++        window.isHidden = false
++        window.makeKeyAndVisible()
++        self.window = window
++    }
++
++    private func registerTap() {
++        let now = CACurrentMediaTime()
++        if now - self.lastTapTime > 3.0 {
++            self.tapCount = 0
++        }
++        self.lastTapTime = now
++        self.tapCount += 1
++        if self.tapCount >= self.requiredTaps {
++            self.unlock()
++        }
++    }
++
++    private func unlock() {
++        guard let window = self.window else {
++            return
++        }
++        self.window = nil
++        self.tapCount = 0
++        let previous = self.previousKeyWindow
++        UIView.animate(withDuration: 0.25, animations: {
++            window.alpha = 0.0
++        }, completion: { _ in
++            window.isHidden = true
++            previous?.makeKey()
++        })
++    }
++}
++
++private final class HBOLTStealthCoverController: UIViewController {
++    var onCenterTap: (() -> Void)?
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        self.view.backgroundColor = .black
++
++        let side: CGFloat = 200.0
++        let ball = UIView()
++        ball.translatesAutoresizingMaskIntoConstraints = false
++        ball.clipsToBounds = true
++        self.view.addSubview(ball)
++        NSLayoutConstraint.activate([
++            ball.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
++            ball.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
++            ball.widthAnchor.constraint(equalToConstant: side),
++            ball.heightAnchor.constraint(equalToConstant: side)
++        ])
++
++        if let icon = HBOLTStealthCoverController.appIconImage() {
++            let imageView = UIImageView(image: icon)
++            imageView.contentMode = .scaleAspectFill
++            imageView.frame = CGRect(x: 0.0, y: 0.0, width: side, height: side)
++            imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++            imageView.layer.cornerRadius = side * 0.22
++            imageView.clipsToBounds = true
++            ball.addSubview(imageView)
++        } else {
++            let gradient = CAGradientLayer()
++            gradient.type = .radial
++            gradient.frame = CGRect(x: 0.0, y: 0.0, width: side, height: side)
++            gradient.colors = [
++                UIColor(red: 1.0, green: 0.96, blue: 0.75, alpha: 1.0).cgColor,
++                UIColor(red: 1.0, green: 0.55, blue: 0.1, alpha: 1.0).cgColor,
++                UIColor(red: 0.8, green: 0.12, blue: 0.05, alpha: 1.0).cgColor,
++                UIColor.black.cgColor
++            ]
++            gradient.locations = [0.0, 0.35, 0.7, 1.0]
++            gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
++            gradient.endPoint = CGPoint(x: 1.0, y: 1.0)
++            gradient.cornerRadius = side / 2.0
++            ball.layer.addSublayer(gradient)
++        }
++
++        // A generous centred tap target: taps here count, taps away from the centre do nothing.
++        let tapTarget = UIView()
++        tapTarget.translatesAutoresizingMaskIntoConstraints = false
++        tapTarget.backgroundColor = .clear
++        self.view.addSubview(tapTarget)
++        let targetSide: CGFloat = 280.0
++        NSLayoutConstraint.activate([
++            tapTarget.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
++            tapTarget.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
++            tapTarget.widthAnchor.constraint(equalToConstant: targetSide),
++            tapTarget.heightAnchor.constraint(equalToConstant: targetSide)
++        ])
++        let tap = UITapGestureRecognizer(target: self, action: #selector(self.handleTap))
++        tapTarget.addGestureRecognizer(tap)
++    }
++
++    @objc private func handleTap() {
++        self.onCenterTap?()
++    }
++
++    override var prefersStatusBarHidden: Bool {
++        return true
++    }
++
++    private static func appIconImage() -> UIImage? {
++        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
++           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
++           let files = primary["CFBundleIconFiles"] as? [String],
++           let name = files.last, let image = UIImage(named: name) {
++            return image
++        }
++        for name in ["AppIconLLC", "AppIcon60x60", "AppIcon"] {
++            if let image = UIImage(named: name) {
++                return image
++            }
++        }
++        return nil
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 917b165..0b4091d 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -1234,6 +1234,10 @@
+                 }
+             })
+ 
++            // HBOLT 0069: turn on the Stealth disguise cover (glowing-ball screen; 5 centre taps
++            // to reveal the real app). Hides what the app is from anyone who opens the phone.
++            HBOLTStealthLock.shared.activate()
++
+             // HBOLT 0053: resume any durable Clean Save batch left unfinished by a previous launch
+             // (kick / app kill mid-run). Idempotent per account; a live run is never duplicated.
+             var hboltCleanSaveResumed = Set<Int64>()
