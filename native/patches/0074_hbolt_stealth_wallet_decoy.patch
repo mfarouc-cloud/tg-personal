@@ -1,0 +1,182 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+index b4beba9..4064b27 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+@@ -1,11 +1,11 @@
+ import Foundation
+ import UIKit
+ 
+-// HBOLT 0069/0071: "Stealth" disguise lock. On launch, and whenever the app returns from the
+-// background, the whole app is covered by a convincing fake Telegram sign-in screen. Anyone who opens
+-// the phone just sees a Telegram waiting to be logged into — they can't tell real content is hidden,
+-// and can't use the app. Tapping the "Start Messaging" button 5 times in a row reveals the real app.
+-// The tap count is the secret; nobody gets in without knowing it.
++// HBOLT 0069/0074: "Stealth" disguise lock. On launch, and whenever the app returns from the
++// background, the whole app is covered by a generic, original wallet / payments home screen (a dull
++// finance app — not a copy of any real brand). Anyone who opens the phone can't tell real content is
++// hidden, and can't use the app. Tapping the "Add a currency" button 5 times in a row reveals the real
++// app. The tap count is the secret; nobody gets in without knowing it.
+ public final class HBOLTStealthLock {
+     public static let shared = HBOLTStealthLock()
+ 
+@@ -114,78 +114,98 @@ public final class HBOLTStealthLock {
+ private final class HBOLTStealthCoverController: UIViewController {
+     var onCenterTap: (() -> Void)?
+ 
+-    // HBOLT 0071: the decoy is a convincing fake Telegram sign-in screen (blue logo, title, tagline and
+-    // a "Start Messaging" button). Anyone who opens the phone just sees a Telegram waiting to be logged
+-    // into — nothing hints at hidden content. The 5 secret taps are on the Start Messaging button.
++    // HBOLT 0074: the decoy is a generic, original wallet / payments home (a "Money" balance card and
++    // some buttons) — NOT a copy of any real brand. Anyone who opens the phone just sees a dull finance
++    // app. The 5 secret taps are on the "Add a currency" button.
+     override func viewDidLoad() {
+         super.viewDidLoad()
+         self.view.backgroundColor = .systemBackground
+ 
+-        let telegramBlue = UIColor(red: 0.16, green: 0.67, blue: 0.93, alpha: 1.0)
++        let accent = UIColor(red: 0.10, green: 0.45, blue: 0.95, alpha: 1.0)
+ 
+-        let logo = UIView()
+-        logo.translatesAutoresizingMaskIntoConstraints = false
+-        logo.backgroundColor = telegramBlue
+-        logo.layer.cornerRadius = 60.0
+-        logo.clipsToBounds = true
+-        self.view.addSubview(logo)
+-
+-        let plane = UIImageView(image: UIImage(systemName: "paperplane.fill"))
+-        plane.translatesAutoresizingMaskIntoConstraints = false
+-        plane.tintColor = .white
+-        plane.contentMode = .scaleAspectFit
+-        logo.addSubview(plane)
++        let stack = UIStackView()
++        stack.axis = .vertical
++        stack.spacing = 16.0
++        stack.alignment = .fill
++        stack.translatesAutoresizingMaskIntoConstraints = false
++        self.view.addSubview(stack)
++        NSLayoutConstraint.activate([
++            stack.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor, constant: 20.0),
++            stack.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -20.0),
++            stack.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 28.0)
++        ])
+ 
+         let title = UILabel()
+-        title.translatesAutoresizingMaskIntoConstraints = false
+-        title.text = "Telegram"
+-        title.font = UIFont.systemFont(ofSize: 28.0, weight: .semibold)
++        title.text = "Money"
++        title.font = UIFont.systemFont(ofSize: 34.0, weight: .bold)
+         title.textColor = .label
+-        title.textAlignment = .center
+-        self.view.addSubview(title)
+-
+-        let subtitle = UILabel()
+-        subtitle.translatesAutoresizingMaskIntoConstraints = false
+-        subtitle.text = "The world's fastest messaging app.\nIt is free and secure."
+-        subtitle.font = UIFont.systemFont(ofSize: 15.0)
+-        subtitle.textColor = .secondaryLabel
+-        subtitle.textAlignment = .center
+-        subtitle.numberOfLines = 0
+-        self.view.addSubview(subtitle)
+-
+-        let button = UIButton(type: .system)
+-        button.translatesAutoresizingMaskIntoConstraints = false
+-        button.setTitle("Start Messaging", for: .normal)
+-        button.setTitleColor(.white, for: .normal)
+-        button.titleLabel?.font = UIFont.systemFont(ofSize: 17.0, weight: .semibold)
+-        button.backgroundColor = telegramBlue
+-        button.layer.cornerRadius = 10.0
+-        button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+-        self.view.addSubview(button)
+-
++        stack.addArrangedSubview(title)
++
++        let primary = UIButton(type: .system)
++        primary.setTitle("Send or request", for: .normal)
++        primary.setTitleColor(.white, for: .normal)
++        primary.titleLabel?.font = UIFont.systemFont(ofSize: 17.0, weight: .semibold)
++        primary.backgroundColor = .label
++        primary.layer.cornerRadius = 26.0
++        primary.heightAnchor.constraint(equalToConstant: 52.0).isActive = true
++        stack.addArrangedSubview(primary)
++
++        let more = UIButton(type: .system)
++        more.setTitle("More Actions  \u{2304}", for: .normal)
++        more.setTitleColor(.label, for: .normal)
++        more.titleLabel?.font = UIFont.systemFont(ofSize: 16.0, weight: .semibold)
++        more.layer.cornerRadius = 24.0
++        more.layer.borderWidth = 1.0
++        more.layer.borderColor = UIColor.separator.cgColor
++        more.heightAnchor.constraint(equalToConstant: 48.0).isActive = true
++        stack.addArrangedSubview(more)
++        stack.setCustomSpacing(28.0, after: more)
++
++        let card = UIView()
++        card.layer.cornerRadius = 16.0
++        card.layer.borderWidth = 1.0
++        card.layer.borderColor = UIColor.separator.cgColor
++        let cardStack = UIStackView()
++        cardStack.axis = .vertical
++        cardStack.spacing = 8.0
++        cardStack.alignment = .leading
++        cardStack.translatesAutoresizingMaskIntoConstraints = false
++        card.addSubview(cardStack)
+         NSLayoutConstraint.activate([
+-            logo.widthAnchor.constraint(equalToConstant: 120.0),
+-            logo.heightAnchor.constraint(equalToConstant: 120.0),
+-            logo.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+-            logo.centerYAnchor.constraint(equalTo: self.view.centerYAnchor, constant: -110.0),
+-
+-            plane.centerXAnchor.constraint(equalTo: logo.centerXAnchor),
+-            plane.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+-            plane.widthAnchor.constraint(equalToConstant: 58.0),
+-            plane.heightAnchor.constraint(equalToConstant: 58.0),
+-
+-            title.topAnchor.constraint(equalTo: logo.bottomAnchor, constant: 28.0),
+-            title.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+-
+-            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 14.0),
+-            subtitle.leadingAnchor.constraint(equalTo: self.view.leadingAnchor, constant: 40.0),
+-            subtitle.trailingAnchor.constraint(equalTo: self.view.trailingAnchor, constant: -40.0),
+-
+-            button.leadingAnchor.constraint(equalTo: self.view.leadingAnchor, constant: 24.0),
+-            button.trailingAnchor.constraint(equalTo: self.view.trailingAnchor, constant: -24.0),
+-            button.heightAnchor.constraint(equalToConstant: 50.0),
+-            button.bottomAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.bottomAnchor, constant: -40.0)
++            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20.0),
++            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20.0),
++            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 22.0),
++            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -22.0)
+         ])
++        let balLabel = UILabel()
++        balLabel.text = "Available balance"
++        balLabel.font = UIFont.systemFont(ofSize: 17.0)
++        balLabel.textColor = .label
++        let balAmount = UILabel()
++        balAmount.text = "0.00 EUR"
++        balAmount.font = UIFont.systemFont(ofSize: 40.0, weight: .bold)
++        balAmount.textColor = .label
++        cardStack.addArrangedSubview(balLabel)
++        cardStack.addArrangedSubview(balAmount)
++        stack.addArrangedSubview(card)
++        stack.setCustomSpacing(28.0, after: card)
++
++        let currencies = UILabel()
++        currencies.text = "Currencies"
++        currencies.font = UIFont.systemFont(ofSize: 26.0, weight: .bold)
++        currencies.textColor = .label
++        stack.addArrangedSubview(currencies)
++
++        let add = UIButton(type: .system)
++        add.setTitle("Add a currency", for: .normal)
++        add.setTitleColor(accent, for: .normal)
++        add.titleLabel?.font = UIFont.systemFont(ofSize: 16.0, weight: .semibold)
++        add.layer.cornerRadius = 22.0
++        add.layer.borderWidth = 1.0
++        add.layer.borderColor = UIColor.separator.cgColor
++        add.heightAnchor.constraint(equalToConstant: 46.0).isActive = true
++        add.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
++        stack.addArrangedSubview(add)
+     }
+ 
+     @objc private func handleTap() {
