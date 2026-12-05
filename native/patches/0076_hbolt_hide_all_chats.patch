@@ -1,0 +1,182 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+new file mode 100644
+index 0000000..c5c05ad
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -0,0 +1,163 @@
++import Foundation
++import UIKit
++
++// HBOLT 0076: quick "hide everything" toggle. A small floating "✳" button sits in the top corner on top
++// of the app. Tapping it drops an opaque "empty chat list" screen over everything, so the account looks
++// brand new with no conversations; tapping it again removes the screen and the real app is back. It is
++// all window-based (no surgery on Telegram's chat list), so it is safe and reliable. The button window
++// lets touches pass through everywhere except the button itself. It sits below the Stealth lock, so the
++// disguise cover still hides it when the app is locked.
++public final class HBOLTHideChats {
++    public static let shared = HBOLTHideChats()
++
++    private var buttonWindow: UIWindow?
++    private var coverWindow: UIWindow?
++    private var hidden = false
++    private var activated = false
++
++    private init() {
++    }
++
++    public func activate() {
++        let run: () -> Void = { [weak self] in
++            guard let self = self, !self.activated else {
++                return
++            }
++            self.activated = true
++            self.showButton()
++        }
++        if Thread.isMainThread {
++            run()
++        } else {
++            DispatchQueue.main.async(execute: run)
++        }
++    }
++
++    private func activeWindowScene() -> UIWindowScene? {
++        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
++    }
++
++    private func showButton() {
++        if self.buttonWindow != nil {
++            return
++        }
++        guard let scene = self.activeWindowScene() else {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
++                self?.showButton()
++            }
++            return
++        }
++        let window = HBOLTPassthroughWindow(windowScene: scene)
++        window.windowLevel = UIWindow.Level(rawValue: 900000.0)
++        window.backgroundColor = .clear
++        let controller = HBOLTHideButtonController()
++        controller.onTap = { [weak self] in
++            self?.toggle()
++        }
++        window.rootViewController = controller
++        window.isHidden = false
++        self.buttonWindow = window
++    }
++
++    private func toggle() {
++        self.hidden.toggle()
++        if self.hidden {
++            self.showCover()
++        } else {
++            self.coverWindow?.isHidden = true
++            self.coverWindow = nil
++        }
++    }
++
++    private func showCover() {
++        if self.coverWindow != nil {
++            return
++        }
++        guard let scene = self.activeWindowScene() else {
++            return
++        }
++        let window = UIWindow(windowScene: scene)
++        window.windowLevel = UIWindow.Level(rawValue: 800000.0)
++        window.backgroundColor = .systemBackground
++        window.rootViewController = HBOLTEmptyChatsController()
++        window.isHidden = false
++        self.coverWindow = window
++    }
++}
++
++// A window that only captures touches on its button; everywhere else touches fall through to the app.
++private final class HBOLTPassthroughWindow: UIWindow {
++    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        guard let hit = super.hitTest(point, with: event) else {
++            return nil
++        }
++        if hit === self.rootViewController?.view {
++            return nil
++        }
++        return hit
++    }
++}
++
++private final class HBOLTHideButtonController: UIViewController {
++    var onTap: (() -> Void)?
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        self.view.backgroundColor = .clear
++
++        let button = UIButton(type: .system)
++        button.translatesAutoresizingMaskIntoConstraints = false
++        button.setTitle("\u{2733}", for: .normal)
++        button.setTitleColor(.secondaryLabel, for: .normal)
++        button.titleLabel?.font = UIFont.systemFont(ofSize: 18.0, weight: .semibold)
++        button.backgroundColor = UIColor.secondarySystemFill
++        button.layer.cornerRadius = 18.0
++        button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
++        self.view.addSubview(button)
++        NSLayoutConstraint.activate([
++            button.widthAnchor.constraint(equalToConstant: 36.0),
++            button.heightAnchor.constraint(equalToConstant: 36.0),
++            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -10.0),
++            button.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6.0)
++        ])
++    }
++
++    @objc private func handleTap() {
++        self.onTap?()
++    }
++}
++
++private final class HBOLTEmptyChatsController: UIViewController {
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        self.view.backgroundColor = .systemBackground
++
++        let title = UILabel()
++        title.translatesAutoresizingMaskIntoConstraints = false
++        title.text = "Chats"
++        title.font = UIFont.systemFont(ofSize: 34.0, weight: .bold)
++        title.textColor = .label
++        self.view.addSubview(title)
++
++        let search = UILabel()
++        search.translatesAutoresizingMaskIntoConstraints = false
++        search.text = "  Search"
++        search.font = UIFont.systemFont(ofSize: 17.0)
++        search.textColor = .secondaryLabel
++        search.backgroundColor = UIColor.secondarySystemFill
++        search.layer.cornerRadius = 10.0
++        search.clipsToBounds = true
++        self.view.addSubview(search)
++
++        NSLayoutConstraint.activate([
++            title.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor, constant: 16.0),
++            title.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 10.0),
++
++            search.leadingAnchor.constraint(equalTo: self.view.leadingAnchor, constant: 12.0),
++            search.trailingAnchor.constraint(equalTo: self.view.trailingAnchor, constant: -12.0),
++            search.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 14.0),
++            search.heightAnchor.constraint(equalToConstant: 36.0)
++        ])
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index a042040..a1fa4ed 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -1241,6 +1241,8 @@
+             // HBOLT 0069: turn on the Stealth disguise cover (glowing-ball screen; 5 centre taps
+             // to reveal the real app). Hides what the app is from anyone who opens the phone.
+             HBOLTStealthLock.shared.activate()
++            // HBOLT 0076: floating “✳” button to hide/show all chats on demand.
++            HBOLTHideChats.shared.activate()
+ 
+             // HBOLT 0053: resume any durable Clean Save batch left unfinished by a previous launch
+             // (kick / app kill mid-run). Idempotent per account; a live run is never duplicated.
