@@ -1,0 +1,110 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+index d087a3d..f7debec 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+@@ -17,6 +17,71 @@ public final class HBOLTBackgroundKeepAlive {
+     private var player: AVAudioPlayer?
+ 
+     private init() {
++        // HBOLT 0072: recover the keep-alive if another app's audio (a call, a video, music starting)
++        // interrupts our silent player, or if the audio stack is reset — otherwise the player would stay
++        // paused and iOS could suspend the app mid Clean Save. On interruption-ended or media-reset we
++        // re-activate and resume while any operation is still running.
++        let center = NotificationCenter.default
++        center.addObserver(self, selector: #selector(self.handleInterruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
++        center.addObserver(self, selector: #selector(self.handleMediaReset), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
++    }
++
++    // Must run on the main thread. Activates the session and (re)starts the silent loop.
++    private func activatePlayer() {
++        do {
++            let session = AVAudioSession.sharedInstance()
++            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
++            try session.setActive(true)
++            if self.player == nil {
++                let player = try AVAudioPlayer(data: HBOLTBackgroundKeepAlive.silentWavData())
++                player.numberOfLoops = -1
++                player.volume = 0.0
++                player.prepareToPlay()
++                self.player = player
++            }
++            self.player?.play()
++        } catch {
++        }
++    }
++
++    private func resumeIfActive() {
++        self.lock.lock()
++        let active = self.refCount > 0
++        self.lock.unlock()
++        guard active else {
++            return
++        }
++        if Thread.isMainThread {
++            self.activatePlayer()
++        } else {
++            DispatchQueue.main.async { [weak self] in
++                self?.activatePlayer()
++            }
++        }
++    }
++
++    @objc private func handleInterruption(_ notification: Notification) {
++        guard let info = notification.userInfo,
++              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
++              let type = AVAudioSession.InterruptionType(rawValue: raw) else {
++            return
++        }
++        if type == .ended {
++            self.resumeIfActive()
++        }
++    }
++
++    @objc private func handleMediaReset() {
++        // A media-services reset invalidates the player; drop it so resumeIfActive rebuilds a fresh one.
++        if Thread.isMainThread {
++            self.player = nil
++            self.resumeIfActive()
++        } else {
++            DispatchQueue.main.async { [weak self] in
++                self?.player = nil
++                self?.resumeIfActive()
++            }
++        }
+     }
+ 
+     /// Begin (or join) a keep-alive session. Safe to call from any thread; AV work hops to main.
+@@ -28,29 +93,12 @@ public final class HBOLTBackgroundKeepAlive {
+         if !shouldActivate {
+             return
+         }
+-        let activate: () -> Void = { [weak self] in
+-            guard let self = self else {
+-                return
+-            }
+-            do {
+-                let session = AVAudioSession.sharedInstance()
+-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+-                try session.setActive(true)
+-                if self.player == nil {
+-                    let player = try AVAudioPlayer(data: HBOLTBackgroundKeepAlive.silentWavData())
+-                    player.numberOfLoops = -1
+-                    player.volume = 0.0
+-                    player.prepareToPlay()
+-                    self.player = player
+-                }
+-                self.player?.play()
+-            } catch {
+-            }
+-        }
+         if Thread.isMainThread {
+-            activate()
++            self.activatePlayer()
+         } else {
+-            DispatchQueue.main.async(execute: activate)
++            DispatchQueue.main.async { [weak self] in
++                self?.activatePlayer()
++            }
+         }
+     }
+ 

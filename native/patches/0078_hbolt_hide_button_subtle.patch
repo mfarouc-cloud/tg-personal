@@ -1,0 +1,36 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+index b90ded2..9aec5d9 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -123,20 +123,22 @@ private final class HBOLTHideButtonController: UIViewController {
+         super.viewDidLoad()
+         self.view.backgroundColor = .clear
+ 
++        // HBOLT 0078: a small, faint dot — easy to find if you know it's there, but discreet. The tap
++        // area stays comfortably large while the visible mark is tiny and low-contrast.
+         let button = UIButton(type: .system)
+         button.translatesAutoresizingMaskIntoConstraints = false
+-        button.setTitle("\u{2733}", for: .normal)
+-        button.setTitleColor(.secondaryLabel, for: .normal)
+-        button.titleLabel?.font = UIFont.systemFont(ofSize: 18.0, weight: .semibold)
+-        button.backgroundColor = UIColor.secondarySystemFill
+-        button.layer.cornerRadius = 18.0
++        button.setTitle("\u{00B7}", for: .normal)
++        button.setTitleColor(.tertiaryLabel, for: .normal)
++        button.titleLabel?.font = UIFont.systemFont(ofSize: 22.0, weight: .bold)
++        button.backgroundColor = .clear
++        button.alpha = 0.5
+         button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+         self.view.addSubview(button)
+         NSLayoutConstraint.activate([
+-            button.widthAnchor.constraint(equalToConstant: 36.0),
+-            button.heightAnchor.constraint(equalToConstant: 36.0),
+-            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -10.0),
+-            button.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6.0)
++            button.widthAnchor.constraint(equalToConstant: 30.0),
++            button.heightAnchor.constraint(equalToConstant: 30.0),
++            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -8.0),
++            button.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 4.0)
+         ])
+     }
+ 

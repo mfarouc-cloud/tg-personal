@@ -1,0 +1,63 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 38265f1..de29f13 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -200,8 +200,20 @@ private func hboltFilteredSortedMedia(_ messages: [Message], fromThreadId: Int64
+     return filtered.sorted(by: { $0.index < $1.index })
+ }
+ 
+-private func hboltBulkDetachedMessage(media: Media, source: Message, toThreadId: Int64?, groupingKey: Int64?) -> EnqueueMessage {
+-    return .message(text: source.text, attributes: hboltStripProvenance(source.attributes), inlineStickers: [:], mediaReference: .standalone(media: media), threadId: toThreadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: [])
++// HBOLT 0073: when the target is a forum TOPIC, a plain album (sendMultiMedia) with no reply loses the
++// topic — the server only carries top_msg_id inside `reply_to`, which the pipeline builds only when the
++// message has a reply. So items landed in "General". Replying to the topic's root message (its id == the
++// threadId) makes the send carry top_msg_id and lands every item in the chosen topic. nil target thread
++// (Saved Messages / a normal group) is unaffected.
++private func hboltTopicReply(toPeerId: PeerId, toThreadId: Int64?) -> EngineMessageReplySubject? {
++    guard let toThreadId = toThreadId else {
++        return nil
++    }
++    return EngineMessageReplySubject(messageId: MessageId(peerId: toPeerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: toThreadId)), quote: nil, innerSubject: nil)
++}
++
++private func hboltBulkDetachedMessage(media: Media, source: Message, toPeerId: PeerId, toThreadId: Int64?, groupingKey: Int64?) -> EnqueueMessage {
++    return .message(text: source.text, attributes: hboltStripProvenance(source.attributes), inlineStickers: [:], mediaReference: .standalone(media: media), threadId: toThreadId, replyToMessageId: hboltTopicReply(toPeerId: toPeerId, toThreadId: toThreadId), replyToStoryId: nil, localGroupingKey: groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+ }
+ 
+ private func hboltBulkCompletionSignal(account: Account, toPeerId: PeerId, toThreadId: Int64?, sentCount: Int, albumCount: Int, asAlbums: Bool) -> Signal<Never, NoError> {
+@@ -363,7 +375,7 @@ private func hboltSonicStreamChunks(account: Account, messages: [Message], index
+             }
+         }
+         let groupId: Int64? = (task.asAlbums && detached.count >= 2) ? Int64(bitPattern: UInt64.random(in: UInt64.min ... UInt64.max)) : nil
+-        let batch: [EnqueueMessage] = detached.map { hboltBulkDetachedMessage(media: $0.0, source: $0.1, toThreadId: toThreadId, groupingKey: groupId) }
++        let batch: [EnqueueMessage] = detached.map { hboltBulkDetachedMessage(media: $0.0, source: $0.1, toPeerId: toPeerId, toThreadId: toThreadId, groupingKey: groupId) }
+         var send: Signal<Never, NoError> = .complete()
+         if !batch.isEmpty {
+             let before = task.enqueuedIds.count
+@@ -746,7 +758,7 @@ private func hboltReferenceSendRun(account: Account, messages: [Message], toPeer
+         }
+         let batch: [EnqueueMessage] = items.map { item -> EnqueueMessage in
+             let (message, media) = item
+-            return .message(text: message.text, attributes: hboltStripProvenance(message.attributes), inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: toThreadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
++            return .message(text: message.text, attributes: hboltStripProvenance(message.attributes), inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: toThreadId, replyToMessageId: hboltTopicReply(toPeerId: toPeerId, toThreadId: toThreadId), replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+         }
+         let sources = items.map { $0.0 }
+         let step: Signal<Never, NoError> = enqueueMessages(account: account, peerId: toPeerId, messages: batch)
+@@ -1525,7 +1537,7 @@ private func hboltCleanSaveReferencePass(account: Account, toPeerId: PeerId, toT
+         guard let media = message.media.first(where: { $0 is TelegramMediaImage || $0 is TelegramMediaFile }) else {
+             return nil
+         }
+-        return .message(text: message.text, attributes: hboltCleanSaveAttributes(message.attributes), inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: toThreadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
++        return .message(text: message.text, attributes: hboltCleanSaveAttributes(message.attributes), inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: toThreadId, replyToMessageId: hboltTopicReply(toPeerId: toPeerId, toThreadId: toThreadId), replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+     })
+ }
+ 
+@@ -1547,7 +1559,7 @@ private func hboltCleanSaveReuploadPass(account: Account, toPeerId: PeerId, toTh
+             guard let media = hboltBulkDetachCached(account: account, message: message) else {
+                 return nil
+             }
+-            return .message(text: message.text, attributes: hboltCleanSaveAttributes(message.attributes), inlineStickers: [:], mediaReference: .standalone(media: media), threadId: toThreadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
++            return .message(text: message.text, attributes: hboltCleanSaveAttributes(message.attributes), inlineStickers: [:], mediaReference: .standalone(media: media), threadId: toThreadId, replyToMessageId: hboltTopicReply(toPeerId: toPeerId, toThreadId: toThreadId), replyToStoryId: nil, localGroupingKey: groupId, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+         })
+     }
+ }

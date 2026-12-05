@@ -1,0 +1,49 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+index c5c05ad..b90ded2 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -18,13 +18,22 @@ public final class HBOLTHideChats {
+     private init() {
+     }
+ 
++    // HBOLT 0077: remember the hidden state so leaving and reopening the app keeps chats hidden until the
++    // user taps ✳ again.
++    private static let hiddenKey = "hbolt_hide_chats_on"
++
+     public func activate() {
+         let run: () -> Void = { [weak self] in
+             guard let self = self, !self.activated else {
+                 return
+             }
+             self.activated = true
++            NotificationCenter.default.addObserver(self, selector: #selector(self.appBecameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+             self.showButton()
++            if UserDefaults.standard.bool(forKey: HBOLTHideChats.hiddenKey) {
++                self.hidden = true
++                self.showCover()
++            }
+         }
+         if Thread.isMainThread {
+             run()
+@@ -33,6 +42,13 @@ public final class HBOLTHideChats {
+         }
+     }
+ 
++    @objc private func appBecameActive() {
++        // Restore the cover if it was dismissed while backgrounded but the user still wants chats hidden.
++        if self.hidden && self.coverWindow == nil {
++            self.showCover()
++        }
++    }
++
+     private func activeWindowScene() -> UIWindowScene? {
+         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+         return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+@@ -62,6 +78,7 @@ public final class HBOLTHideChats {
+ 
+     private func toggle() {
+         self.hidden.toggle()
++        UserDefaults.standard.set(self.hidden, forKey: HBOLTHideChats.hiddenKey)
+         if self.hidden {
+             self.showCover()
+         } else {
