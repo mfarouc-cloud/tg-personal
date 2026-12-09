@@ -5,6 +5,7 @@ import type { Dialog } from "../telegram/types";
 import { getDialogsCached } from "./chatlist";
 import {
   cleanSaveStart,
+  cleanSaveStartIds,
   collectStart,
   cleanSaveResume,
   cleanSaveStop,
@@ -166,6 +167,28 @@ export async function openCleanSave(dialog: Dialog): Promise<void> {
   openProgressSheet();
   try {
     await cleanSaveStart(dialog.entity ?? dialog.inputEntity, target.entity, target.title, sourceTitle);
+  } catch (e: any) {
+    toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
+  }
+}
+
+/** Clean Save a specific set of selected media ids (e.g. "from here to last"). */
+export async function openCleanSaveIds(dialog: Dialog, ids: number[]): Promise<void> {
+  if (!ids.length) {
+    toast("محدد حاجة الأول");
+    return;
+  }
+  if (isRunning() || hasPending()) {
+    toast("فيه عملية شغّالة — أوقفها الأول");
+    openProgressSheet();
+    return;
+  }
+  const target = await pickTarget(`🫧 Clean Save (${ids.length}) إلى`);
+  if (!target) return;
+  const sourceTitle = dialog.title || dialog.name || "المصدر";
+  openProgressSheet();
+  try {
+    await cleanSaveStartIds(dialog.entity ?? dialog.inputEntity, ids, target.entity, target.title, sourceTitle);
   } catch (e: any) {
     toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
   }

@@ -276,6 +276,22 @@ export async function cleanSaveStart(sourceEntity: any, targetEntity: any, targe
   void runLoop();
 }
 
+/** Clean Save a SPECIFIC set of message ids (e.g. "from here to the last") instead of draining all. */
+export async function cleanSaveStartIds(sourceEntity: any, ids: number[], targetEntity: any, targetTitle: string, sourceTitle: string): Promise<void> {
+  const source = await peerRefOf(sourceEntity);
+  const target = await peerRefOf(targetEntity);
+  clear();
+  const pending = [...new Set(ids)].sort((a, b) => a - b);
+  const st: CleanState = {
+    target, targetTitle,
+    currentSource: source, currentSourceTitle: sourceTitle,
+    pending, restOfSources: [], sourcesTotal: 1,
+    total: pending.length, saved: 0, unavailable: 0,
+  };
+  save(st);
+  void runLoop();
+}
+
 export async function collectStart(sources: { entity: any; title: string }[], targetEntity: any, targetTitle: string): Promise<void> {
   if (!sources.length) return;
   const target = await peerRefOf(targetEntity);
