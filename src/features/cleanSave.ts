@@ -133,18 +133,14 @@ async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Prom
   } as any);
 }
 
-async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise<void> {
-  const files: File[] = [];
-  const captions: string[] = [];
-  for (const m of msgs) {
-    const info = describeMedia(m);
-    if (!info) continue;
-    const { blob } = await loadMedia(m, info);
-    files.push(new File([blob], info.name, { type: info.mime }));
-    captions.push(m.message || "");
-  }
-  if (!files.length) return;
-  await tg.raw.sendFile(targetInput, { file: files, caption: captions } as any);
+// Download one message's media and re-upload it as a fresh, clean message in the target. Reuses the
+// original document attributes (so a video stays a video, a voice note a voice note).
+async function reuploadOne(targetInput: any, m: Api.Message): Promise<void> {
+  const info = describeMedia(m);
+  if (!info) return;
+  const { blob } = await loadMedia(m, info);
+  const file = new File([blob], info.name, { type: info.mime });
+  await tg.resend(targetInput, m, file);
 }
 
 /** Send one <=10 batch; returns the ids that could not be saved. */
@@ -187,22 +183,30 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
       break;
     }
   }
-  for (let attempt = 0; ; attempt++) {
-    try {
-      emit("بيحمّل ويرفع (محتوى محمي)…");
-      await sendAlbumReupload(targetInput, msgs);
-      return missing;
-    } catch (e) {
-      const w = floodSeconds(e);
-      if (w != null && attempt < 4) {
-        emit(`انتظار ${w}s…`);
-        await sleep((w + 1) * 1000);
-        continue;
+  // Reference failed (restricted / expired reference) — download + re-upload PER ITEM. This is far more
+  // reliable than a 10-item album of large videos: each item counts on its own, one bad item never blocks
+  // the rest, and progress is steady. Uses the proven single-item re-upload (keeps original attributes).
+  const failed: number[] = [];
+  let doneHere = 0;
+  for (const m of msgs) {
+    if (stopFlag) { failed.push(m.id); continue; }
+    let ok = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        emit(`بيحمّل ويرفع (محمي)… +${doneHere}`);
+        await reuploadOne(targetInput, m);
+        ok = true;
+        break;
+      } catch (e) {
+        const w = floodSeconds(e);
+        if (w != null) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
+        if (attempt < 2) { await sleep(1500); continue; }
+        break;
       }
-      // Could not save this batch at all.
-      return ids;
     }
+    if (ok) doneHere++; else failed.push(m.id);
   }
+  return missing.concat(failed);
 }
 
 // ---- main loop ----
