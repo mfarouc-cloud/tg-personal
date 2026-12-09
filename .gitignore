@@ -7,3 +7,5 @@ Payload/
 *.ipa
 ipa-out/
 __pycache__/
+desktop/web/
+desktop/release/
