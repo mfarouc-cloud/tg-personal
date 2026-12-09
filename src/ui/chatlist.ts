@@ -70,8 +70,24 @@ export function isMutedPeer(key: string): boolean {
 
 /** Dialogs loaded so far (used by the forward picker). Fetches if empty. */
 export async function getDialogsCached(): Promise<Dialog[]> {
-  if (!mainCache.length) mainCache = (await tg.getDialogs(200)) as unknown as Dialog[];
-  return mainCache;
+  if (!mainCache.length) mainCache = (await tg.getDialogs(500)) as unknown as Dialog[];
+  // Include archived chats too, so groups/channels in the Archive also show up in pickers.
+  if (!archiveCache.length) {
+    try {
+      archiveCache = (await tg.getDialogs(500, true)) as unknown as Dialog[];
+    } catch {
+      /* archive may be empty / unavailable */
+    }
+  }
+  const seen = new Set<string>();
+  const out: Dialog[] = [];
+  for (const d of [...mainCache, ...archiveCache]) {
+    const k = String((d as any).id ?? peerKey(d.entity));
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(d);
+  }
+  return out;
 }
 
 /** Recognise things typed into search that we can open directly. */

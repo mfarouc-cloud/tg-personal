@@ -13,7 +13,7 @@ import { askChoice, copyText } from "./chat/menu";
 import { describeMedia, loadMedia, saveBlob, fmtSize, fmtDuration, canSave, saveMany } from "../features/media";
 import { openGallery } from "../features/galleryViewer";
 import { openForwardPicker } from "./forward";
-import { openCleanSave, openCollect, resumeCleanSave, cleanSaveHasPending } from "./cleanSave";
+import { openCleanSave, openCollect, openCleanSaveIds, resumeCleanSave, cleanSaveHasPending } from "./cleanSave";
 import { renderText, safeUrl } from "./chat/format";
 
 export interface InfoNav {
@@ -158,6 +158,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
   let reachedEnd = false;
   let loadingMore = false;
   let selectingG = false;
+  let anchorMode = false;
   const picked = new Map<number, Api.Message>();
   let gridEl: HTMLElement | null = null;
   const galleryBar = el("div", { class: "gallery-bar", style: { display: "none" } });
@@ -167,7 +168,8 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
     selCount,
     el("button", { class: "btn small", text: "اختيار الكل", onclick: () => void selectAllRemote() }),
     el("button", { class: "btn small", text: "⬇ تنزيل", onclick: () => void downloadPicked() }),
-    el("button", { class: "btn small primary", text: "↪ توجيه", onclick: () => forwardPicked() }),
+    el("button", { class: "btn small", text: "↪ توجيه", onclick: () => forwardPicked() }),
+    el("button", { class: "btn small primary", text: "🫧 حفظ المحدد", onclick: () => void openCleanSaveIds(dialog, [...picked.keys()]) }),
   );
   const paintPicked = () => {
     selCount.textContent = `${picked.size} محدد`;
@@ -197,6 +199,24 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       if (extra.length) appendItems(extra);
       reachedEnd = true;
       toast(`اتحدد ${picked.size} عنصر`);
+    } catch (e: any) {
+      toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
+    }
+    paintPicked();
+  }
+  // "من هنا للآخر": select the tapped item and every media older than it (to the end of the chat).
+  async function selectFromHere(anchor: Api.Message) {
+    anchorMode = false;
+    setSelecting(true);
+    const ctrl = new AbortController();
+    selCount.textContent = "بيجمع من هنا للآخر…";
+    try {
+      const all = await tg.sharedMediaAll(entity, "media", (n) => (selCount.textContent = `بيجمع… ${n}`), ctrl.signal);
+      for (const m of all) if (describeMedia(m) && m.id <= anchor.id) picked.set(m.id, m);
+      const known = new Set(loaded.map((m) => m.id));
+      const extra = all.filter((m) => !known.has(m.id) && m.id <= anchor.id);
+      if (extra.length) appendItems(extra);
+      toast(`اتحدد ${picked.size} عنصر (من هنا للآخر)`);
     } catch (e: any) {
       toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
     }
@@ -239,6 +259,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
             ? [
                 el("button", { class: "btn small primary", text: "🫧 Clean Save", onclick: () => void openCleanSave(dialog) }),
                 el("button", { class: "btn small", text: "📦 Collect", onclick: () => void openCollect() }),
+                el("button", { class: "btn small", text: "⤓ من هنا للآخر", onclick: () => { anchorMode = true; setSelecting(true); toast("دوس على أول صورة/فيديو عايز تبدأ منه"); } }),
                 ...(cleanSaveHasPending() ? [el("button", { class: "btn small", text: "🔄 Resume", onclick: () => resumeCleanSave() })] : []),
               ]
             : []),
@@ -308,6 +329,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       // Never let the tap bubble to the screen (which could navigate away).
       ev.preventDefault();
       ev.stopPropagation();
+      if (anchorMode) return void selectFromHere(m);
       if (selectingG) return togglePick(m);
       const mediaOnly = loaded.filter((x) => describeMedia(x));
       openGallery(mediaOnly, mediaOnly.indexOf(m), entity, {
