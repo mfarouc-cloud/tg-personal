@@ -1,0 +1,61 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 38265f1..9337b93 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -856,6 +856,25 @@ public enum HBOLTCleanSave {
+         }
+     }
+ 
++    /// HBOLT 0070: STOP — cancel the running Clean Save / Collect and clear its durable queue so Resume
++    /// won't continue it. Items already saved stay saved; only the unfinished queue is dropped.
++    public static func stop(account: Account) {
++        hboltBulkWorkQueue.async {
++            let accountId = account.peerId.toInt64()
++            hboltCleanSaveLock.lock()
++            let existing = hboltCleanSaveActiveDisposables[accountId]
++            hboltCleanSaveLock.unlock()
++            let hadQueue = HBOLTCleanSaveStore.load(accountId: accountId) != nil
++            // Disposing triggers the run's afterDisposed (release + activity end). Then drop the queue.
++            existing?.dispose()
++            HBOLTCleanSaveStore.clear(accountId: accountId)
++            let text = (existing != nil || hadQueue)
++                ? "⏹️ Clean Save stopped. The unfinished queue was cleared — Resume won't continue it. Anything already saved stays saved."
++                : "⏹️ Nothing is running to stop."
++            hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: text).start())
++        }
++    }
++
+     /// Whether an unfinished Clean Save batch exists for this account (so the UI can offer Resume).
+     public static func hasPendingBatch(account: Account) -> Bool {
+         return HBOLTCleanSaveStore.hasPending(accountId: account.peerId.toInt64())
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+index 23e349a..f3fea87 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+@@ -4,5 +4,11 @@
+                     a(.default)
+                     self?.hboltCollectStart()
+                 })))
++                items.append(.action(ContextMenuActionItem(text: "⏹️ Stop Clean Save / Collect", icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Clear"), color: theme.contextMenu.primaryColor)
++                }, action: { [weak self] _, a in
++                    a(.default)
++                    self?.hboltCleanSaveStopTap()
++                })))
+ 
+                 var ignoreNextActions = false
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+index 92cc1b9..69734a9 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+@@ -2,5 +2,10 @@
+         HBOLTCleanSave.resumeNow(account: self.context.account)
+     }
+ 
++    // HBOLT 0070: Stop — cancel the running Clean Save / Collect and clear its queue (Resume won't continue).
++    func hboltCleanSaveStopTap() {
++        HBOLTCleanSave.stop(account: self.context.account)
++    }
++
+     // HBOLT 0068: Collect — gather the media of SEVERAL chats into ONE chat. Pick the source chats
+     // (multi-select), then the single target chat; the durable engine drains them oldest -> newest,

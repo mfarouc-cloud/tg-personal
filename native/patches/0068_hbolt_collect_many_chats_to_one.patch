@@ -1,0 +1,267 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 8e5fa3f..38265f1 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -829,6 +829,16 @@ public enum HBOLTCleanSave {
+         }
+     }
+ 
++    /// HBOLT 0068: Collect — drain the photos/videos of SEVERAL chats, oldest -> newest, into one target
++    /// chat, regrouped into albums of 10. Reuses the exact same reliable engine (fresh references, album
++    /// recovery, per-chunk retry, zero-loss re-queue, cache eviction) one chat at a time; the durable
++    /// queue carries the remaining chat list so a kick/kill/relaunch resumes at the exact chat and item.
++    public static func startCollect(account: Account, fromPeerIds: [PeerId], toPeerId: PeerId, toThreadId: Int64?) {
++        hboltBulkWorkQueue.async {
++            hboltCollectStartRun(account: account, fromPeerIds: fromPeerIds, toPeerId: toPeerId, toThreadId: toThreadId)
++        }
++    }
++
+     /// Resume any durable Clean Save batch left unfinished by a previous launch (kick / kill mid-run).
+     /// Call once per account at startup.
+     public static func resumeIfNeeded(account: Account) {
+@@ -876,8 +886,10 @@ private func hboltCleanSaveResumeForced(account: Account) {
+ // namespace) in the source peer; counters accumulate across chunks and across relaunches.
+ private struct HBOLTCleanSaveState: Codable {
+     let accountId: Int64
+-    let sourcePeerId: Int64
+-    let threadId: Int64?
++    // HBOLT 0068: the source currently being drained. For a single-chat Clean Save this never changes;
++    // for a multi-chat Collect it advances through `remainingSources` one chat at a time.
++    var sourcePeerId: Int64
++    var threadId: Int64?
+     let targetPeerId: Int64
+     let targetThreadId: Int64?
+     var pending: [Int32]
+@@ -886,9 +898,18 @@ private struct HBOLTCleanSaveState: Codable {
+     var lastFailedCount: Int
+     var verified: Int
+     var rejected: Int
+-    let total: Int
+-
+-    init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int) {
++    // `total` is the drained item count of the CURRENT source (reset when advancing to the next one).
++    var total: Int
++    // HBOLT 0068 — multi-chat Collect. `remainingSources` are chats not yet drained (the current one is
++    // `sourcePeerId`); `sourcesTotal` is how many chats the whole Collect spans (for progress text);
++    // `collectVerified` / `collectUnavailable` accumulate across every chat so the final report is the
++    // grand total. For a single-chat Clean Save remainingSources is empty and sourcesTotal is 1.
++    var remainingSources: [Int64]
++    var sourcesTotal: Int
++    var collectVerified: Int
++    var collectUnavailable: Int
++
++    init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0) {
+         self.accountId = accountId
+         self.sourcePeerId = sourcePeerId
+         self.threadId = threadId
+@@ -901,12 +922,16 @@ private struct HBOLTCleanSaveState: Codable {
+         self.verified = verified
+         self.rejected = rejected
+         self.total = total
++        self.remainingSources = remainingSources
++        self.sourcesTotal = sourcesTotal
++        self.collectVerified = collectVerified
++        self.collectUnavailable = collectUnavailable
+     }
+ 
+     // HBOLT 0066: tolerant decode so a queue saved by an older build (before these fields existed)
+     // still loads and resumes, instead of failing to decode and silently losing the whole batch.
+     enum CodingKeys: String, CodingKey {
+-        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total
++        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable
+     }
+ 
+     init(from decoder: Decoder) throws {
+@@ -924,6 +949,10 @@ private struct HBOLTCleanSaveState: Codable {
+         self.verified = (try c.decodeIfPresent(Int.self, forKey: .verified)) ?? 0
+         self.rejected = (try c.decodeIfPresent(Int.self, forKey: .rejected)) ?? 0
+         self.total = (try c.decodeIfPresent(Int.self, forKey: .total)) ?? (self.pending.count + self.retryPending.count)
++        self.remainingSources = (try c.decodeIfPresent([Int64].self, forKey: .remainingSources)) ?? []
++        self.sourcesTotal = (try c.decodeIfPresent(Int.self, forKey: .sourcesTotal)) ?? 1
++        self.collectVerified = (try c.decodeIfPresent(Int.self, forKey: .collectVerified)) ?? 0
++        self.collectUnavailable = (try c.decodeIfPresent(Int.self, forKey: .collectUnavailable)) ?? 0
+     }
+ }
+ 
+@@ -1112,6 +1141,42 @@ private func hboltCleanSaveStartRun(account: Account, fromPeerId: PeerId, fromTh
+     }).start())
+ }
+ 
++// HBOLT 0068: start a multi-chat Collect. Drains the first chat, stores the rest in the durable queue's
++// remainingSources, then runs the same reliable process (which advances chat-by-chat on its own).
++private func hboltCollectStartRun(account: Account, fromPeerIds: [PeerId], toPeerId: PeerId, toThreadId: Int64?) {
++    let accountId = account.peerId.toInt64()
++    let disposable = hboltCleanSaveBeginFresh(accountId)
++    HBOLTCleanSaveActivity.shared.begin()
++    HBOLTCleanSaveStore.clear(accountId: accountId)
++    let sources = fromPeerIds.map { $0.toInt64() }
++    guard let first = sources.first else {
++        disposable.set((hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect: no chats selected.")
++        |> afterDisposed {
++            hboltCleanSaveRelease(accountId)
++            HBOLTCleanSaveActivity.shared.end()
++        }).start())
++        return
++    }
++    let rest = Array(sources.dropFirst())
++    let sourcesTotal = sources.count
++    let work: Signal<Never, NoError> = hboltCleanSaveDrain(account: account, fromPeerId: PeerId(first), fromThreadId: nil)
++    |> mapToSignal { messages -> Signal<Never, NoError> in
++        // Oldest -> newest so the target keeps original order; an empty first chat still proceeds (the
++        // process loop advances to the next chat on its own).
++        let ids = messages.sorted(by: { $0.index < $1.index }).map { $0.id.id }
++        let state = HBOLTCleanSaveState(accountId: accountId, sourcePeerId: first, threadId: nil, targetPeerId: toPeerId.toInt64(), targetThreadId: toThreadId, pending: ids, retryPending: [], passCount: 0, lastFailedCount: -1, verified: 0, rejected: 0, total: ids.count, remainingSources: rest, sourcesTotal: sourcesTotal, collectVerified: 0, collectUnavailable: 0)
++        HBOLTCleanSaveStore.save(state)
++        let session = HBOLTCleanSaveSession(account: account, state: state)
++        return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect started: \(sourcesTotal) chats → one chat. Chat 1/\(sourcesTotal): \(ids.count) item(s) queued. You can leave — it continues in the background.")
++        |> then(hboltCleanSaveProcess(session: session))
++    }
++    disposable.set((work
++    |> afterDisposed {
++        hboltCleanSaveRelease(accountId)
++        HBOLTCleanSaveActivity.shared.end()
++    }).start())
++}
++
+ private func hboltCleanSaveResume(account: Account) {
+     let accountId = account.peerId.toInt64()
+     guard let state = HBOLTCleanSaveStore.load(accountId: accountId), !(state.pending.isEmpty && state.retryPending.isEmpty) else {
+@@ -1154,7 +1219,8 @@ private func hboltWaitForOnline(account: Account) -> Signal<Void, NoError> {
+ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Never, NoError> {
+     let account = session.account
+ 
+-    let sourcePeerId = PeerId(session.state.sourcePeerId)
++    // HBOLT 0068: the source can change mid-run (multi-chat Collect advances through the chats), so it
++    // is read from the live state inside the loop, not captured once. The target is fixed for the run.
+     let targetPeerId = PeerId(session.state.targetPeerId)
+     let targetThreadId = session.state.targetThreadId
+     // HBOLT 0063: process several albums CONCURRENTLY instead of one after another. One-at-a-time was
+@@ -1182,15 +1248,55 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 return hboltReportToSaved(account: account, targetPeerId: nil, text: "🔁 Clean Save retry pass \(pass): re-trying \(stillFailed.count) item(s) until every one still on the source is saved.")
+                 |> then(loop())
+             }
+-            let remaining = stillFailed.count
+-            let verified = session.state.total - remaining
++            // The current source is finished. Fold its result into the grand totals.
++            let sourceRemaining = stillFailed.count
++            let sourceVerified = max(0, session.state.total - sourceRemaining)
++            session.state.collectVerified += sourceVerified
++            session.state.collectUnavailable += sourceRemaining
++
++            // HBOLT 0068: more chats to collect? Drain the next one into the SAME target and keep going.
++            // Each chat gets the full album/parallel/retry/zero-loss treatment; the durable queue carries
++            // the remaining chat list, so a kick/kill/relaunch resumes at the exact chat and item.
++            if !session.state.remainingSources.isEmpty {
++                let nextSource = session.state.remainingSources.removeFirst()
++                session.state.sourcePeerId = nextSource
++                session.state.threadId = nil
++                session.state.pending = []
++                session.state.retryPending = []
++                session.state.passCount = 0
++                session.state.lastFailedCount = -1
++                session.state.total = 0
++                session.persist()
++                let chatIndex = session.state.sourcesTotal - session.state.remainingSources.count
++                let sourcesTotal = session.state.sourcesTotal
++                return hboltCleanSaveDrain(account: account, fromPeerId: PeerId(nextSource), fromThreadId: nil)
++                |> mapToSignal { messages -> Signal<Never, NoError> in
++                    let ids = messages.sorted(by: { $0.index < $1.index }).map { $0.id.id }
++                    session.state.pending = ids
++                    session.state.total = ids.count
++                    session.persist()
++                    return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect: chat \(chatIndex)/\(sourcesTotal) — \(ids.count) photo/video item(s) queued.")
++                    |> then(loop())
++                }
++            }
++
++            // Every chat is done. Report the grand total across all of them.
+             session.teardown()
+-            var text = "🫧 Clean Save done.\n✅ Saved: \(verified) of \(session.state.total)."
+-            if remaining > 0 {
+-                text += "\nℹ️ \(remaining) item(s) are no longer available on the source (deleted) — nothing was dropped on our side."
++            let totalDrained = session.state.collectVerified + session.state.collectUnavailable
++            let verified = session.state.collectVerified
++            let unavailable = session.state.collectUnavailable
++            var text: String
++            if session.state.sourcesTotal > 1 {
++                text = "📦 Collect done.\n✅ Saved: \(verified) of \(totalDrained) item(s) from \(session.state.sourcesTotal) chats."
++            } else {
++                text = "🫧 Clean Save done.\n✅ Saved: \(verified) of \(totalDrained)."
++            }
++            if unavailable > 0 {
++                text += "\nℹ️ \(unavailable) item(s) are no longer available on the source (deleted) — nothing was dropped on our side."
+             }
+             return hboltReportToSaved(account: account, targetPeerId: nil, text: text)
+         }
++        let currentSource = PeerId(session.state.sourcePeerId)
+         let windowSize = min(parallelAlbums * 10, session.state.pending.count)
+         let windowIds = Array(session.state.pending.prefix(windowSize))
+         var chunkSignals: [Signal<(rejectedIds: [Int32], serverRejected: Bool), NoError>] = []
+@@ -1198,7 +1304,7 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+         while start < windowIds.count {
+             let upper = min(start + 10, windowIds.count)
+             let chunkIds = Array(windowIds[start ..< upper])
+-            chunkSignals.append(hboltCleanSaveChunk(account: account, sourcePeerId: sourcePeerId, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds))
++            chunkSignals.append(hboltCleanSaveChunk(account: account, sourcePeerId: currentSource, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds))
+             start = upper
+         }
+         if chunkSignals.isEmpty {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+index 86c6529..77301a6 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+@@ -4,5 +4,11 @@
+                     a(.default)
+                     self?.hboltCleanSaveResumeTap()
+                 })))
++                items.append(.action(ContextMenuActionItem(text: "📦 Collect media from many chats → one chat", icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.contextMenu.primaryColor)
++                }, action: { [weak self] _, a in
++                    a(.default)
++                    self?.hboltCollectStart()
++                })))
+ 
+                 var ignoreNextActions = false
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+index 3893b39..31c5d8b 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+@@ -3,6 +3,38 @@ extension PeerInfoScreenNode {
+         HBOLTCleanSave.resumeNow(account: self.context.account)
+     }
+ 
++    // HBOLT 0068: Collect — gather the media of SEVERAL chats into ONE chat. Pick the source chats
++    // (multi-select), then the single target chat; the durable engine drains them oldest -> newest,
++    // regroups into albums of 10, evicts cache per album, and survives kicks/kills (Resume continues).
++    func hboltCollectStart() {
++        guard self.peerId.namespace != Namespaces.Peer.SecretChat else {
++            return
++        }
++        let context = self.context
++        let updatedPresentationData = self.controller?.updatedPresentationData
++        let sourcePicker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, updatedPresentationData: updatedPresentationData, filter: [.excludeDisabled], hasChatListSelector: true, hasContactSelector: false, hasGlobalSearch: true, title: "Collect media from chats", multipleSelection: true, immediatelyActivateMultipleSelection: true))
++        sourcePicker.multiplePeersSelected = { [weak self, weak sourcePicker] peers, _, _, _, _, _ in
++            guard self != nil else {
++                return
++            }
++            let sourceIds = peers.map { $0.id }
++            sourcePicker?.dismiss()
++            if sourceIds.isEmpty {
++                return
++            }
++            let targetPicker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, updatedPresentationData: updatedPresentationData, filter: [.onlyWriteable, .excludeDisabled], hasFilters: true, multipleSelection: false, selectForumThreads: true))
++            targetPicker.peerSelected = { [weak self, weak targetPicker] targetPeer, threadId in
++                guard let innerSelf = self else {
++                    return
++                }
++                targetPicker?.dismiss()
++                HBOLTCleanSave.startCollect(account: innerSelf.context.account, fromPeerIds: sourceIds, toPeerId: targetPeer.id, toThreadId: threadId)
++            }
++            self?.controller?.push(targetPicker)
++        }
++        self.controller?.push(sourcePicker)
++    }
++
+     // HBOLT: Sonic Bulk — 1-tap, no Albums/Singles dialog, straight to the target picker. Forwards
+     // ALL media (photos + videos) via the isolated producer-consumer fast-lane pipeline.
+     func hboltSonicBulkStart() {

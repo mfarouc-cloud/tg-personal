@@ -1,0 +1,49 @@
+name: Build HBOLT Windows (.exe)
+
+# Wraps the built web client as a standalone Windows desktop app (Electron).
+on:
+  workflow_dispatch:
+  push:
+    branches: [hbolt-0051]
+    paths:
+      - "src/**"
+      - "desktop/**"
+      - "index.html"
+      - "vite.config.ts"
+      - "package.json"
+      - ".github/workflows/windows-exe.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web client (credentials baked in from secrets)
+        env:
+          VITE_API_ID: ${{ secrets.TG_API_ID }}
+          VITE_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage web into desktop
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/web | Out-Null
+          Copy-Item -Recurse -Force dist/* desktop/web/
+
+      - name: Build Windows app (Electron)
+        working-directory: desktop
+        run: |
+          npm install
+          npx electron-builder --win --publish never
+
+      - name: Upload .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: HBOLT-Windows-exe
+          path: |
+            desktop/release/*.exe

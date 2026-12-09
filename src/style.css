@@ -1918,3 +1918,11 @@ textarea {
 /* v1.2.0 crisp avatars: full-size source, no upscaling blur once loaded */
 .avatar.has-photo:not(.blurred) { background-size: cover; image-rendering: auto; -webkit-backface-visibility: hidden; transform: translateZ(0); }
 .mg-cell { image-rendering: auto; }
+
+/* HBOLT Clean Save UI */
+.sheet-foot { padding: 10px 14px; border-top: 1px solid rgba(255,255,255,.08); }
+.sheet-foot .btn { width: 100%; justify-content: center; }
+.cs-progress { padding: 18px; text-align: center; }
+.cs-phase { font-size: 16px; font-weight: 700; margin-bottom: 10px; }
+.cs-check { margin-inline-start: auto; color: var(--accent, #3aa0ff); font-weight: 800; }
+.gallery-tools { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 10px; }

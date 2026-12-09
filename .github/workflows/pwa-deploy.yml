@@ -1,0 +1,52 @@
+name: Deploy HBOLT PWA (gh-pages)
+
+# Builds the PWA with api_id/api_hash baked in from the repo secrets (so the web
+# app signs in with just a phone number) and publishes it to the gh-pages branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [hbolt-0051]
+    paths:
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "vite.config.ts"
+      - "package.json"
+      - ".github/workflows/pwa-deploy.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pwa-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - name: Build PWA (base path + credentials from secrets)
+        env:
+          VITE_API_ID: ${{ secrets.TG_API_ID }}
+          VITE_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          npx tsc --noEmit
+          npx vite build --base=/tg-personal/
+      - name: Publish to gh-pages branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          touch .nojekyll
+          git init -q
+          git config user.email "actions@github.com"
+          git config user.name "github-actions"
+          git checkout -q -b gh-pages
+          git add -A
+          git commit -q -m "Deploy HBOLT PWA"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

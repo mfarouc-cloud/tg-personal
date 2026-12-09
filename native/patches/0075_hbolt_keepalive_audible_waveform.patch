@@ -1,0 +1,44 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+index f7debec..a543274 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+@@ -35,7 +35,11 @@ public final class HBOLTBackgroundKeepAlive {
+             if self.player == nil {
+                 let player = try AVAudioPlayer(data: HBOLTBackgroundKeepAlive.silentWavData())
+                 player.numberOfLoops = -1
+-                player.volume = 0.0
++                // HBOLT 0075: a tiny non-zero volume over a very-low-amplitude waveform (below). iOS keeps
++                // an app scheduled in the background only while it is genuinely producing audio; a pure-
++                // silence buffer at volume 0 reads as "not playing" on newer iOS and the app gets
++                // suspended mid Clean Save. This is still far below the threshold of hearing.
++                player.volume = 0.02
+                 player.prepareToPlay()
+                 self.player = player
+             }
+@@ -127,7 +131,9 @@ public final class HBOLTBackgroundKeepAlive {
+         }
+     }
+ 
+-    /// A 1-second mono 16-bit PCM silent WAV, generated in memory so no audio asset is bundled.
++    /// A 1-second mono 16-bit PCM near-silent WAV (a very-low-amplitude tone), generated in memory so no
++    /// audio asset is bundled. HBOLT 0075: a real but inaudible waveform (amplitude ±3 of 32767) reads to
++    /// iOS as genuine audio output, so the app stays scheduled in the background; pure zeros did not.
+     private static func silentWavData() -> Data {
+         let sampleRate: UInt32 = 8000
+         let bytesPerSample: UInt32 = 2
+@@ -157,7 +163,14 @@ public final class HBOLTBackgroundKeepAlive {
+         appendU16(16) // bits per sample
+         appendString("data")
+         appendU32(dataSize)
+-        data.append(Data(count: Int(dataSize))) // silence
++        // A very-low-amplitude 40 Hz tone: inaudible, but real audio output so iOS keeps us scheduled.
++        let frameCount = Int(sampleRate)
++        for i in 0 ..< frameCount {
++            let phase = 2.0 * Double.pi * 40.0 * Double(i) / Double(sampleRate)
++            let sample = Int16(3.0 * sin(phase))
++            var v = sample.littleEndian
++            withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
++        }
+         return data
+     }
+ }
