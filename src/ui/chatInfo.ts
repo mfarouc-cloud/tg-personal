@@ -13,6 +13,7 @@ import { askChoice, copyText } from "./chat/menu";
 import { describeMedia, loadMedia, saveBlob, fmtSize, fmtDuration, canSave, saveMany } from "../features/media";
 import { openGallery } from "../features/galleryViewer";
 import { openForwardPicker } from "./forward";
+import { openCleanSave, openCollect, resumeCleanSave, cleanSaveHasPending } from "./cleanSave";
 import { renderText, safeUrl } from "./chat/format";
 
 export interface InfoNav {
@@ -234,6 +235,13 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       panel.append(
         el("div", { class: "gallery-tools" }, [
           el("button", { class: "btn small", text: "☑ تحديد", onclick: () => setSelecting(!selectingG) }),
+          ...(current === "media"
+            ? [
+                el("button", { class: "btn small primary", text: "🫧 Clean Save", onclick: () => void openCleanSave(dialog) }),
+                el("button", { class: "btn small", text: "📦 Collect", onclick: () => void openCollect() }),
+                ...(cleanSaveHasPending() ? [el("button", { class: "btn small", text: "🔄 Resume", onclick: () => resumeCleanSave() })] : []),
+              ]
+            : []),
         ]),
       );
       if (msgs.length < 100) reachedEnd = true;

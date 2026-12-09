@@ -9,6 +9,7 @@ import { isMutedPeer } from "./ui/chatlist";
 import { peerKey } from "./telegram/client";
 import { renderLogin } from "./ui/login";
 import { renderChatList } from "./ui/chatlist";
+import { resumeCleanSave, cleanSaveHasPending } from "./ui/cleanSave";
 import { renderChat } from "./ui/chat/view";
 import { dialogFor } from "./telegram/entity";
 import { renderSettings } from "./ui/settings";
@@ -180,6 +181,8 @@ async function boot(): Promise<void> {
       loadMe();
       presence(!document.hidden);
       openList();
+      // HBOLT: auto-resume an unfinished Clean Save / Collect after a reload or disconnect.
+      if (cleanSaveHasPending()) window.setTimeout(() => resumeCleanSave(), 2500);
     } else {
       renderLogin(afterLogin);
     }
