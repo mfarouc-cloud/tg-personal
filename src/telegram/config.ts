@@ -36,9 +36,9 @@ export function loadCredentials(): ApiCredentials | null {
   // HBOLT: credentials baked in at build time (from CI secrets) — lets the PWA
   // skip the api_id/api_hash step and sign in with just the phone number, like
   // the native build. Only present when the build injected VITE_API_ID/HASH.
-  const env = (import.meta as any).env || {};
-  const envId = Number(env.VITE_API_ID);
-  const envHash = String(env.VITE_API_HASH || "");
+  // Direct `import.meta.env.VITE_*` access so Vite statically inlines the value at build time.
+  const envId = Number(import.meta.env.VITE_API_ID);
+  const envHash = String(import.meta.env.VITE_API_HASH || "");
   if (Number.isFinite(envId) && envId > 0 && envHash.length >= 10) {
     return { apiId: envId, apiHash: envHash };
   }
