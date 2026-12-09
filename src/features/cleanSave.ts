@@ -5,7 +5,7 @@
 // from"). Open chats copy server-side by reference (no download); restricted
 // chats fall back to download + re-upload. The queue is durable (localStorage),
 // so a reload / disconnect can be resumed, and it can be stopped at any time.
-import { Api } from "teleproto";
+import { Api, helpers } from "teleproto";
 import bigInt from "big-integer";
 import { tg } from "../telegram/client";
 import { floodSeconds } from "./bulkForward";
@@ -133,14 +133,76 @@ async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Prom
   } as any);
 }
 
-// Download one message's media and re-upload it as a fresh, clean message in the target. Reuses the
-// original document attributes (so a video stays a video, a voice note a voice note).
-async function reuploadOne(targetInput: any, m: Api.Message): Promise<void> {
+// Download one message's media, re-upload it, and return it as an album item referenced server-side.
+// Reuses the ORIGINAL document attributes (so a video stays a playable video, a voice note stays a
+// voice note) instead of re-decoding the file in the browser — that re-decode was what stalled before.
+async function uploadItemForAlbum(targetInput: any, m: Api.Message): Promise<Api.InputSingleMedia | null> {
   const info = describeMedia(m);
-  if (!info) return;
+  if (!info) return null;
   const { blob } = await loadMedia(m, info);
   const file = new File([blob], info.name, { type: info.mime });
-  await tg.resend(targetInput, m, file);
+  const handle = await tg.uploadLarge(file);
+  const doc: any = (m as any).document;
+  const uploaded =
+    info.kind === "photo" && (m as any).photo
+      ? new Api.InputMediaUploadedPhoto({ file: handle })
+      : new Api.InputMediaUploadedDocument({
+          file: handle,
+          mimeType: info.mime || doc?.mimeType || "application/octet-stream",
+          attributes: doc?.attributes ?? [new Api.DocumentAttributeFilename({ fileName: info.name })],
+        });
+  // Register the uploaded media on the server, then reference it by id in the album.
+  const res: any = await tg.raw.invoke(new Api.messages.UploadMedia({ peer: targetInput, media: uploaded }));
+  let ref: Api.TypeInputMedia | null = null;
+  if (res instanceof Api.MessageMediaPhoto && res.photo) {
+    const p: any = res.photo;
+    ref = new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id: p.id, accessHash: p.accessHash, fileReference: p.fileReference }) });
+  } else if (res instanceof Api.MessageMediaDocument && res.document) {
+    const d: any = res.document;
+    ref = new Api.InputMediaDocument({ id: new Api.InputDocument({ id: d.id, accessHash: d.accessHash, fileReference: d.fileReference }) });
+  }
+  if (!ref) return null;
+  return new Api.InputSingleMedia({ media: ref, randomId: helpers.generateRandomBigInt(), message: m.message || "" });
+}
+
+// Restricted / re-upload path, grouped into ONE album (up to 10), like the native engine. Downloads &
+// re-uploads each item (keeping original attributes), then sends them together via sendMultiMedia.
+// Returns the ids that could not be saved.
+async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise<number[]> {
+  const singles: Api.InputSingleMedia[] = [];
+  const failed: number[] = [];
+  let done = 0;
+  for (const m of msgs) {
+    if (stopFlag) { failed.push(m.id); continue; }
+    let single: Api.InputSingleMedia | null = null;
+    for (let attempt = 0; attempt < 5 && !single; attempt++) {
+      try {
+        single = await uploadItemForAlbum(targetInput, m);
+      } catch (e) {
+        const w = floodSeconds(e);
+        if (w != null) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
+        if (attempt < 2) { await sleep(1500); continue; }
+        break;
+      }
+    }
+    if (single) { singles.push(single); done++; emit(`بيحمّل ويرفع (محمي)… +${done}`); }
+    else failed.push(m.id);
+  }
+  if (singles.length) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
+        break;
+      } catch (e) {
+        const w = floodSeconds(e);
+        if (w != null && attempt < 4) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
+        // The album send failed — count these items as not saved.
+        for (const m of msgs) if (!failed.includes(m.id)) failed.push(m.id);
+        break;
+      }
+    }
+  }
+  return failed;
 }
 
 /** Send one <=10 batch; returns the ids that could not be saved. */
@@ -183,29 +245,9 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
       break;
     }
   }
-  // Reference failed (restricted / expired reference) — download + re-upload PER ITEM. This is far more
-  // reliable than a 10-item album of large videos: each item counts on its own, one bad item never blocks
-  // the rest, and progress is steady. Uses the proven single-item re-upload (keeps original attributes).
-  const failed: number[] = [];
-  let doneHere = 0;
-  for (const m of msgs) {
-    if (stopFlag) { failed.push(m.id); continue; }
-    let ok = false;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      try {
-        emit(`بيحمّل ويرفع (محمي)… +${doneHere}`);
-        await reuploadOne(targetInput, m);
-        ok = true;
-        break;
-      } catch (e) {
-        const w = floodSeconds(e);
-        if (w != null) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
-        if (attempt < 2) { await sleep(1500); continue; }
-        break;
-      }
-    }
-    if (ok) doneHere++; else failed.push(m.id);
-  }
+  // Reference failed (restricted / expired reference) — download + re-upload, regrouped into an album of
+  // up to 10 (like the native engine). Reuses original attributes so large videos don't stall.
+  const failed = await sendAlbumReupload(targetInput, msgs);
   return missing.concat(failed);
 }
 
