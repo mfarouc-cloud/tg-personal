@@ -118,6 +118,15 @@ export function hasPending(): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Guard a slow step so one stuck file can't freeze the whole queue.
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timeout: ${label}`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+const DL_TIMEOUT = 240_000; // per-item download+upload cap (ms)
+
 // ---- draining ----
 async function drain(sourceRef: PeerRef): Promise<number[]> {
   const input = deserializePeer(sourceRef);
@@ -186,9 +195,18 @@ async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Prom
 async function uploadItemForAlbum(targetInput: any, m: Api.Message): Promise<Api.InputSingleMedia | null> {
   const info = describeMedia(m);
   if (!info) return null;
-  const { blob } = await loadMedia(m, info);
+  // Show live download %, then upload %, so a big file reads as "moving", not frozen.
+  const { blob } = await withTimeout(
+    loadMedia(m, info, (r) => emit(`بينزّل ${Math.round(r * 100)}% (محمي)…`)),
+    DL_TIMEOUT,
+    "download",
+  );
   const file = new File([blob], info.name, { type: info.mime });
-  const handle = await tg.uploadLarge(file);
+  const handle = await withTimeout(
+    tg.uploadLarge(file, (r: number) => emit(`بيرفع ${Math.round(r * 100)}% (محمي)…`)),
+    DL_TIMEOUT,
+    "upload",
+  );
   const doc: any = (m as any).document;
   const uploaded =
     info.kind === "photo" && (m as any).photo
