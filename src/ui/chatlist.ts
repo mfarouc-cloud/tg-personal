@@ -318,7 +318,11 @@ export function renderChatList(nav: ChatListNav, mode: "main" | "archive" = "mai
     }
     const match = currentMatch();
     const pool = currentTab.startsWith("f:") ? [...mainCache, ...archiveCache] : cache();
-    const items = pool.filter(match).filter((d) => !unreadOnly() || isUnread(d));
+    const items = pool
+      .filter(match)
+      .filter((d) => !unreadOnly() || isUnread(d))
+      // Pinned first, then most-recent by last-message date (Telegram's own order).
+      .sort((a, b) => (Number(!!(b as any).pinned) - Number(!!(a as any).pinned)) || ((b.date ?? 0) - (a.date ?? 0)));
     for (const d of items) frag.append(row(d));
     if (!items.length) frag.append(el("div", { class: "center hint", text: archive ? "الأرشيف فاضي" : "مفيش محادثات هنا" }));
     list.append(frag);
@@ -390,8 +394,8 @@ export function renderChatList(nav: ChatListNav, mode: "main" | "archive" = "mai
   async function load() {
     try {
       const [main, arch, fl] = await Promise.all([
-        tg.getDialogs(200, false),
-        tg.getDialogs(100, true).catch(() => []),
+        tg.getDialogs(1000, false),
+        tg.getDialogs(500, true).catch(() => []),
         isOn("telegramFolders") ? tg.getFolders().catch(() => []) : Promise.resolve([]),
       ]);
       mainCache = main as unknown as Dialog[];
