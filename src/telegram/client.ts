@@ -586,8 +586,9 @@ class TG {
       all.push(...msgs);
       onProgress?.(all.length);
       offsetId = msgs[msgs.length - 1].id;
-      if (page.length < 100) break;
-      await new Promise((r) => setTimeout(r, 350));
+      // Don't stop on a short page: Telegram's filtered search often returns fewer than the limit even
+      // when older media remain. Keep paging until a page comes back empty (above) so nothing is missed.
+      await new Promise((r) => setTimeout(r, 300));
     }
     return all;
   }
