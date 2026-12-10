@@ -133,11 +133,20 @@ export function openProgressSheet(): void {
   progressOpen = true;
   const phase = el("div", { class: "cs-phase", text: "..." });
   const stat = el("div", { class: "hint", text: "" });
+  const log = el("pre", {
+    class: "hint",
+    style: {
+      whiteSpace: "pre-wrap", fontSize: "11px", lineHeight: "1.5", maxHeight: "160px",
+      overflow: "auto", margin: "8px 0 0", padding: "8px", background: "rgba(0,0,0,.25)",
+      borderRadius: "8px", direction: "ltr", textAlign: "left",
+    },
+    text: "",
+  });
   const stopBtn = el("button", { class: "btn danger", text: "⏹️ إيقاف ومسح الطابور", onclick: () => { cleanSaveStop(); } });
   const closeBtn = el("button", { class: "iconbtn", text: "✕", onclick: () => close() });
   const sheet = el("div", { class: "sheet", role: "dialog" }, [
     el("div", { class: "sheet-head" }, [el("div", { class: "title", text: "🫧 Clean Save" }), closeBtn]),
-    el("div", { class: "cs-progress" }, [phase, stat]),
+    el("div", { class: "cs-progress" }, [phase, stat, log]),
     el("div", { class: "sheet-foot" }, [stopBtn]),
   ]);
   const overlay = el("div", { class: "sheet-backdrop" }, [sheet]);
@@ -156,6 +165,7 @@ export function openProgressSheet(): void {
       (p.sourcesTotal > 1 ? `${p.pendingInSource ? " · " : ""}شات ${p.chatIndex}/${p.sourcesTotal}` : "");
     stat.textContent = line2 ? `${line1}\n${line2}` : line1;
     stat.style.whiteSpace = "pre-line";
+    if (p.diag && p.diag.length) log.textContent = p.diag.join("\n");
     stopBtn.style.display = p.running ? "" : "none";
   });
 }

@@ -50,6 +50,7 @@ export interface CleanProgress {
   sourcesTotal: number;
   albums: number;
   grandTotal: number;
+  diag: string[];
 }
 
 type Listener = (p: CleanProgress) => void;
@@ -58,6 +59,22 @@ export function onCleanProgress(fn: Listener): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
+
+// Visible diagnostic log — captures the REAL error text at each failure so we can see what the
+// server actually refuses, instead of guessing. Shown live in the progress sheet.
+const diagLog: string[] = [];
+function diag(s: string) {
+  const t = new Date().toLocaleTimeString();
+  diagLog.push(`${t}  ${s}`);
+  if (diagLog.length > 40) diagLog.shift();
+}
+function errText(e: any): string {
+  return String(e?.errorMessage || e?.message || e).slice(0, 120);
+}
+export function getDiagLog(): string[] {
+  return diagLog.slice(-10);
+}
+
 function emit(phase: string) {
   const st = load();
   const p: CleanProgress = {
@@ -70,6 +87,7 @@ function emit(phase: string) {
     sourcesTotal: st?.sourcesTotal ?? 1,
     albums: st?.albums ?? 0,
     grandTotal: st?.grandTotal ?? 0,
+    diag: diagLog.slice(-8),
   };
   for (const fn of listeners) fn(p);
 }
@@ -192,7 +210,12 @@ async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Prom
     if (single) singles.push(single);
   }
   if (!singles.length) throw new Error("no referenceable media");
-  await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
+  try {
+    await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
+  } catch (e) {
+    diag(`SendMultiMedia(ref) فشل: ${errText(e)}`);
+    throw e;
+  }
 }
 
 // Download one message's media, re-upload it, and return it as an album item referenced server-side.
@@ -252,12 +275,13 @@ async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise
       } catch (e) {
         const w = floodSeconds(e);
         if (w != null) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
+        diag(`رفع id${m.id} فشل (محاولة ${attempt + 1}): ${errText(e)}`);
         if (attempt < 2) { await sleep(1500); continue; }
         break;
       }
     }
     if (single) { singles.push(single); done++; emit(`بيحمّل ويرفع (محمي)… +${done}`); }
-    else failed.push(m.id);
+    else { failed.push(m.id); diag(`id${m.id} اتخطّى (فشل الرفع)`); }
   }
   if (singles.length) {
     for (let attempt = 0; ; attempt++) {
@@ -268,6 +292,7 @@ async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise
         const w = floodSeconds(e);
         if (w != null && attempt < 4) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
         // The album send failed — count these items as not saved.
+        diag(`SendMultiMedia(رفع) فشل: ${errText(e)}`);
         for (const m of msgs) if (!failed.includes(m.id)) failed.push(m.id);
         break;
       }
@@ -293,10 +318,11 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
         continue;
       }
       // Can't fetch this batch now — treat as unavailable for this pass.
+      diag(`getMessages فشل: ${errText(e)}`);
       return ids;
     }
   }
-  if (!msgs.length) return ids;
+  if (!msgs.length) { diag(`الدفعة مفيهاش ميديا صالحة (${ids.length} id)`); return ids; }
 
   const foundIds = new Set(msgs.map((m) => m.id));
   const missing = ids.filter((id) => !foundIds.has(id));
