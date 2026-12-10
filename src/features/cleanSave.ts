@@ -140,13 +140,41 @@ function byReferenceMedia(m: Api.Message): Api.TypeInputMedia | null {
   return null;
 }
 
-// Open channels: send the whole batch as ONE album via sendMultiMedia, by reference (no download).
-// Throws if the server refuses (restricted source) so the caller falls back to download + re-upload.
+// Extract a fresh by-reference InputMedia from an UploadMedia result.
+function inputMediaFromUploaded(res: any): Api.TypeInputMedia | null {
+  if (res instanceof Api.MessageMediaPhoto && res.photo) {
+    const p: any = res.photo;
+    return new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id: p.id, accessHash: p.accessHash, fileReference: p.fileReference }) });
+  }
+  if (res instanceof Api.MessageMediaDocument && res.document) {
+    const d: any = res.document;
+    return new Api.InputMediaDocument({ id: new Api.InputDocument({ id: d.id, accessHash: d.accessHash, fileReference: d.fileReference }) });
+  }
+  return null;
+}
+
+// Register one existing message's media on the TARGET by reference — SERVER-SIDE, NO DOWNLOAD.
+// messages.uploadMedia with an InputMedia*ByReference re-registers the file for the target without
+// transferring bytes through the browser. This is what the native engine does, and it works even for
+// "protected" (noforwards) channels, because re-sending media is not a forward. Throws (→ real
+// download+re-upload) only if the server genuinely refuses (e.g. CHAT_FORWARDS_RESTRICTED).
+async function registerByReference(targetInput: any, m: Api.Message): Promise<Api.InputSingleMedia | null> {
+  const media = byReferenceMedia(m);
+  if (!media) return null;
+  const res: any = await tg.raw.invoke(new Api.messages.UploadMedia({ peer: targetInput, media }));
+  const ref = inputMediaFromUploaded(res);
+  if (!ref) return null;
+  return new Api.InputSingleMedia({ media: ref, randomId: helpers.generateRandomBigInt(), message: m.message || "" });
+}
+
+// Send the whole batch as ONE album via sendMultiMedia, by reference (no download). Each item is first
+// registered on the target with uploadMedia-by-reference (server-side), then grouped into one album.
+// Throws if the server refuses (truly restricted source) so the caller falls back to download + re-upload.
 async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Promise<void> {
   const singles: Api.InputSingleMedia[] = [];
   for (const m of msgs) {
-    const media = byReferenceMedia(m);
-    if (media) singles.push(new Api.InputSingleMedia({ media, randomId: helpers.generateRandomBigInt(), message: m.message || "" }));
+    const single = await registerByReference(targetInput, m);
+    if (single) singles.push(single);
   }
   if (!singles.length) throw new Error("no referenceable media");
   await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
@@ -249,11 +277,12 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
   const foundIds = new Set(msgs.map((m) => m.id));
   const missing = ids.filter((id) => !foundIds.has(id));
 
+  let refErr = "";
   for (let attempt = 0; ; attempt++) {
     try {
       await sendAlbumByReference(targetInput, msgs);
       return missing;
-    } catch (e) {
+    } catch (e: any) {
       const w = floodSeconds(e);
       if (w != null && attempt < 4) {
         emit(`انتظار ${w}s…`);
@@ -261,9 +290,12 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
         continue;
       }
       // Reference failed (restricted / expired reference) — download + re-upload.
+      refErr = String(e?.errorMessage || e?.message || e).slice(0, 60);
       break;
     }
   }
+  // Show WHY it is downloading (so a real restriction is distinguishable from a bug).
+  if (refErr) emit(`مرجع رفض (${refErr}) — بينزّل`);
   // Reference failed (restricted / expired reference) — download + re-upload, regrouped into an album of
   // up to 10 (like the native engine). Reuses original attributes so large videos don't stall.
   const failed = await sendAlbumReupload(targetInput, msgs);
