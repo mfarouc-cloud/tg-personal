@@ -12,7 +12,9 @@ import { floodSeconds } from "./bulkForward";
 import { describeMedia, loadMedia } from "./media";
 
 const STORE_KEY = "hbolt.cleansave.v1";
-const BATCH = 10;
+const BATCH = 10; // one album = 10 items (like the native engine)
+const PARALLEL = 3; // albums sent concurrently (native uses 5; 3 keeps flood risk low on web)
+const MAX_PASSES = 100; // safety cap on zero-loss retry passes per source
 
 type PeerRef =
   | { t: "channel"; id: string; hash: string }
@@ -26,6 +28,9 @@ interface CleanState {
   currentSource: PeerRef;
   currentSourceTitle: string;
   pending: number[]; // remaining message ids in the current source
+  retryPending?: number[]; // items that failed a pass — retried in extra whole-queue passes (zero loss)
+  passCount?: number; // retry-pass counter for the current source
+  lastFailedCount?: number; // failure count of the previous pass (to detect "no more progress")
   restOfSources: { ref: PeerRef; title: string }[]; // not-yet-drained chats (Collect)
   sourcesTotal: number;
   total: number; // drained count of the current source
@@ -56,7 +61,7 @@ function emit(phase: string) {
     phase,
     saved: st?.saved ?? lastSaved,
     unavailable: st?.unavailable ?? 0,
-    pendingInSource: st?.pending.length ?? 0,
+    pendingInSource: (st?.pending.length ?? 0) + (st?.retryPending?.length ?? 0),
     chatIndex: st ? st.sourcesTotal - st.restOfSources.length : 0,
     sourcesTotal: st?.sourcesTotal ?? 1,
   };
@@ -126,11 +131,25 @@ async function drain(sourceRef: PeerRef): Promise<number[]> {
 }
 
 // ---- sending one album (<=10) ----
+// Build an InputMedia that references an existing message's media by id (no download, server-side copy).
+function byReferenceMedia(m: Api.Message): Api.TypeInputMedia | null {
+  const p: any = (m as any).photo;
+  const d: any = (m as any).document;
+  if (p) return new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id: p.id, accessHash: p.accessHash, fileReference: p.fileReference }) });
+  if (d) return new Api.InputMediaDocument({ id: new Api.InputDocument({ id: d.id, accessHash: d.accessHash, fileReference: d.fileReference }) });
+  return null;
+}
+
+// Open channels: send the whole batch as ONE album via sendMultiMedia, by reference (no download).
+// Throws if the server refuses (restricted source) so the caller falls back to download + re-upload.
 async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Promise<void> {
-  await tg.raw.sendFile(targetInput, {
-    file: msgs.map((m) => (m as any).media),
-    caption: msgs.map((m) => m.message || ""),
-  } as any);
+  const singles: Api.InputSingleMedia[] = [];
+  for (const m of msgs) {
+    const media = byReferenceMedia(m);
+    if (media) singles.push(new Api.InputSingleMedia({ media, randomId: helpers.generateRandomBigInt(), message: m.message || "" }));
+  }
+  if (!singles.length) throw new Error("no referenceable media");
+  await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
 }
 
 // Download one message's media, re-upload it, and return it as an album item referenced server-side.
@@ -263,11 +282,34 @@ async function runLoop() {
       if (!st) break;
 
       if (st.pending.length === 0) {
+        const retry = st.retryPending ?? [];
+        if (retry.length > 0) {
+          // Zero-loss: re-queue everything that failed and run another whole pass.
+          // Keep going only while each pass still rescues something (progress), capped by MAX_PASSES.
+          const prevFailed = st.lastFailedCount ?? Number.MAX_SAFE_INTEGER;
+          const passCount = st.passCount ?? 0;
+          if (retry.length < prevFailed && passCount < MAX_PASSES) {
+            st.pending = [...new Set(retry)].sort((a, b) => a - b);
+            st.retryPending = [];
+            st.lastFailedCount = retry.length;
+            st.passCount = passCount + 1;
+            save(st);
+            emit(`محاولة إنقاذ #${st.passCount} — ${st.pending.length} عنصر متبقي`);
+            continue;
+          }
+          // No more progress — give up on these for this source.
+          st.unavailable += retry.length;
+          st.retryPending = [];
+          save(st);
+        }
         // current source finished — advance to the next chat, or finish.
         if (st.restOfSources.length > 0) {
           const next = st.restOfSources.shift()!;
           st.currentSource = next.ref;
           st.currentSourceTitle = next.title;
+          st.retryPending = [];
+          st.passCount = 0;
+          st.lastFailedCount = Number.MAX_SAFE_INTEGER;
           save(st);
           const ids = await drain(next.ref);
           const st2 = load();
@@ -285,20 +327,26 @@ async function runLoop() {
         return;
       }
 
-      const batch = st.pending.slice(0, BATCH);
+      // Take a WINDOW of up to PARALLEL albums (PARALLEL*10 ids) and send the albums concurrently.
+      const window = st.pending.slice(0, BATCH * PARALLEL);
+      const batches: number[][] = [];
+      for (let i = 0; i < window.length; i += BATCH) batches.push(window.slice(i, i + BATCH));
       const sourceInput = deserializePeer(st.currentSource);
       const targetInput = deserializePeer(st.target);
-      emit(`بيحفظ… ${st.saved} عنصر`);
-      const failed = await sendBatch(sourceInput, targetInput, batch);
+      emit(`بيحفظ… ${st.saved} عنصر (${batches.length} ألبوم متوازي)`);
+
+      const results = await Promise.all(batches.map((b) => sendBatch(sourceInput, targetInput, b)));
+      const failed = results.flat();
 
       const st3 = load();
       if (!st3) break;
-      st3.pending = st3.pending.slice(batch.length);
-      st3.saved += batch.length - failed.length;
-      st3.unavailable += failed.length;
+      st3.pending = st3.pending.slice(window.length);
+      st3.saved += window.length - failed.length;
+      // Don't count failures as permanently unavailable yet — re-queue them for a retry pass.
+      st3.retryPending = [...(st3.retryPending ?? []), ...failed];
       save(st3);
       emit(`بيحفظ… ${st3.saved} عنصر`);
-      await sleep(400);
+      await sleep(300);
     }
   } finally {
     running = false;
@@ -315,7 +363,8 @@ export async function cleanSaveStart(sourceEntity: any, targetEntity: any, targe
   const st: CleanState = {
     target, targetTitle,
     currentSource: source, currentSourceTitle: sourceTitle,
-    pending: ids, restOfSources: [], sourcesTotal: 1,
+    pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
+    restOfSources: [], sourcesTotal: 1,
     total: ids.length, saved: 0, unavailable: 0,
   };
   save(st);
@@ -331,7 +380,8 @@ export async function cleanSaveStartIds(sourceEntity: any, ids: number[], target
   const st: CleanState = {
     target, targetTitle,
     currentSource: source, currentSourceTitle: sourceTitle,
-    pending, restOfSources: [], sourcesTotal: 1,
+    pending, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
+    restOfSources: [], sourcesTotal: 1,
     total: pending.length, saved: 0, unavailable: 0,
   };
   save(st);
@@ -348,7 +398,8 @@ export async function collectStart(sources: { entity: any; title: string }[], ta
   const st: CleanState = {
     target, targetTitle,
     currentSource: first.ref, currentSourceTitle: first.title,
-    pending: ids, restOfSources: refs.slice(1), sourcesTotal: refs.length,
+    pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
+    restOfSources: refs.slice(1), sourcesTotal: refs.length,
     total: ids.length, saved: 0, unavailable: 0,
   };
   save(st);
