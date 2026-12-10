@@ -161,6 +161,32 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
   let anchorMode = false;
   const picked = new Map<number, Api.Message>();
   let gridEl: HTMLElement | null = null;
+
+  // Media grid zoom: how many thumbnails per row (persisted). More columns = smaller
+  // thumbnails = you see much more media at once.
+  const MG_COLS_KEY = "hbolt.mg.cols";
+  const getCols = () => Math.min(30, Math.max(2, Number(localStorage.getItem(MG_COLS_KEY)) || 3));
+  const applyCols = (n: number) => { if (gridEl) gridEl.style.setProperty("--mg-cols", String(n)); };
+  function makeZoomControl(): HTMLElement {
+    const num = el("span", { class: "mg-colnum", text: String(getCols()) });
+    const range = el("input", { type: "range", min: "2", max: "30", step: "1", value: String(getCols()), "aria-label": "حجم شبكة الميديا" }) as HTMLInputElement;
+    const bump = (d: number) => {
+      const v = Math.min(30, Math.max(2, getCols() + d));
+      localStorage.setItem(MG_COLS_KEY, String(v));
+      range.value = String(v); num.textContent = String(v); applyCols(v);
+    };
+    range.oninput = () => {
+      const v = Math.min(30, Math.max(2, Number(range.value) || 3));
+      localStorage.setItem(MG_COLS_KEY, String(v));
+      num.textContent = String(v); applyCols(v);
+    };
+    return el("div", { class: "mg-zoom" }, [
+      el("button", { class: "btn small", text: "➖", "aria-label": "تكبير", onclick: () => bump(-1) }),
+      range,
+      el("button", { class: "btn small", text: "➕", "aria-label": "تصغير", onclick: () => bump(1) }),
+      num,
+    ]);
+  }
   const galleryBar = el("div", { class: "gallery-bar", style: { display: "none" } });
   const selCount = el("span", { class: "count" });
   galleryBar.append(
@@ -261,6 +287,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
                 el("button", { class: "btn small", text: "📦 Collect", onclick: () => void openCollect() }),
                 el("button", { class: "btn small", text: "⤓ من هنا للآخر", onclick: () => { anchorMode = true; setSelecting(true); toast("دوس على أول صورة/فيديو عايز تبدأ منه"); } }),
                 ...(cleanSaveHasPending() ? [el("button", { class: "btn small", text: "🔄 Resume", onclick: () => resumeCleanSave() })] : []),
+                makeZoomControl(),
               ]
             : []),
         ]),
@@ -294,6 +321,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
     if (current === "media") {
       if (!gridEl) {
         gridEl = el("div", { class: "media-grid" });
+        gridEl.style.setProperty("--mg-cols", String(getCols()));
         panel.insertBefore(gridEl, galleryBar.parentNode === panel ? galleryBar : null);
       }
       for (const m of msgs) {

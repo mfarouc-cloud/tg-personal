@@ -1593,9 +1593,17 @@ textarea {
 }
 .media-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(var(--mg-cols, 3), 1fr);
   gap: 2px;
 }
+.mg-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.mg-zoom input[type="range"] { width: 110px; }
+.mg-zoom .mg-colnum { min-width: 2.2em; text-align: center; font-variant-numeric: tabular-nums; }
 .mg-cell {
   aspect-ratio: 1;
   background: var(--surface) center / cover no-repeat;
