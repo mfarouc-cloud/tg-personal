@@ -194,6 +194,29 @@ export async function openCleanSaveIds(dialog: Dialog, ids: number[]): Promise<v
   }
 }
 
+/** Start Clean Save for specific ids into an ALREADY-chosen target (e.g. from the
+ *  forward picker when the source is a restricted channel). Shows the progress sheet. */
+export async function startCleanSaveToTarget(
+  srcEntity: any,
+  ids: number[],
+  targetEntity: any,
+  targetTitle: string,
+  sourceTitle: string,
+): Promise<void> {
+  if (!ids.length) { toast("مفيش حاجة للنقل"); return; }
+  if (isRunning() || hasPending()) {
+    toast("فيه عملية شغّالة — أوقفها الأول");
+    openProgressSheet();
+    return;
+  }
+  openProgressSheet();
+  try {
+    await cleanSaveStartIds(srcEntity, ids, targetEntity, targetTitle, sourceTitle);
+  } catch (e: any) {
+    toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
+  }
+}
+
 /** Collect media of several chats into one chat. */
 export async function openCollect(): Promise<void> {
   if (isRunning() || hasPending()) {

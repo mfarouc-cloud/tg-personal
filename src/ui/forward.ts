@@ -13,6 +13,7 @@ import { getDialogsCached } from "./chatlist";
 import { describeMedia, isProtected, loadMedia } from "../features/media";
 import { isOn } from "../features/registry";
 import { runThrottled, chunk } from "../features/bulkForward";
+import { startCleanSaveToTarget } from "./cleanSave";
 
 const K_HIDE = "tg.fwd.hideSender";
 
@@ -128,6 +129,18 @@ export function openForwardPicker(msgIn: Api.Message | Api.Message[], src: Dialo
     busy = true;
     rowEl.classList.add("sending");
     try {
+      // Restricted source, many messages → hand over to the Clean Save engine so the
+      // media is regrouped into ALBUMS of 10 (download + re-upload), sent in parallel,
+      // with zero-loss retry passes and a resumable queue — instead of one-by-one.
+      if (msgs.length > 1 && protectedSrc) {
+        const srcEntity = (src.entity ?? src.inputEntity) as any;
+        const ids = msgs.map((m) => m.id);
+        busy = false;
+        overlay.remove();
+        onDone?.();
+        await startCleanSaveToTarget(srcEntity, ids, t.peer, t.title, src.title || (src as any).name || "المصدر");
+        return;
+      }
       if (msgs.length === 1) {
         await forwardTo(msg, src, t, hide, (s) => (status.textContent = s));
       } else {
