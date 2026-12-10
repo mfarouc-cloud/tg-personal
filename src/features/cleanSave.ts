@@ -126,11 +126,25 @@ async function drain(sourceRef: PeerRef): Promise<number[]> {
 }
 
 // ---- sending one album (<=10) ----
+// Build an InputMedia that references an existing message's media by id (no download, server-side copy).
+function byReferenceMedia(m: Api.Message): Api.TypeInputMedia | null {
+  const p: any = (m as any).photo;
+  const d: any = (m as any).document;
+  if (p) return new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id: p.id, accessHash: p.accessHash, fileReference: p.fileReference }) });
+  if (d) return new Api.InputMediaDocument({ id: new Api.InputDocument({ id: d.id, accessHash: d.accessHash, fileReference: d.fileReference }) });
+  return null;
+}
+
+// Open channels: send the whole batch as ONE album via sendMultiMedia, by reference (no download).
+// Throws if the server refuses (restricted source) so the caller falls back to download + re-upload.
 async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Promise<void> {
-  await tg.raw.sendFile(targetInput, {
-    file: msgs.map((m) => (m as any).media),
-    caption: msgs.map((m) => m.message || ""),
-  } as any);
+  const singles: Api.InputSingleMedia[] = [];
+  for (const m of msgs) {
+    const media = byReferenceMedia(m);
+    if (media) singles.push(new Api.InputSingleMedia({ media, randomId: helpers.generateRandomBigInt(), message: m.message || "" }));
+  }
+  if (!singles.length) throw new Error("no referenceable media");
+  await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
 }
 
 // Download one message's media, re-upload it, and return it as an album item referenced server-side.
