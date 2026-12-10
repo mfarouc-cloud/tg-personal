@@ -36,6 +36,8 @@ interface CleanState {
   total: number; // drained count of the current source
   saved: number; // cumulative saved across everything
   unavailable: number; // cumulative items that could not be sent
+  albums?: number; // cumulative albums actually sent
+  grandTotal?: number; // total items to transfer (for a % readout)
 }
 
 export interface CleanProgress {
@@ -46,6 +48,9 @@ export interface CleanProgress {
   pendingInSource: number;
   chatIndex: number;
   sourcesTotal: number;
+  albums: number;
+  grandTotal: number;
+  diag: string[];
 }
 
 type Listener = (p: CleanProgress) => void;
@@ -54,6 +59,22 @@ export function onCleanProgress(fn: Listener): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
+
+// Visible diagnostic log — captures the REAL error text at each failure so we can see what the
+// server actually refuses, instead of guessing. Shown live in the progress sheet.
+const diagLog: string[] = [];
+function diag(s: string) {
+  const t = new Date().toLocaleTimeString();
+  diagLog.push(`${t}  ${s}`);
+  if (diagLog.length > 40) diagLog.shift();
+}
+function errText(e: any): string {
+  return String(e?.errorMessage || e?.message || e).slice(0, 120);
+}
+export function getDiagLog(): string[] {
+  return diagLog.slice(-10);
+}
+
 function emit(phase: string) {
   const st = load();
   const p: CleanProgress = {
@@ -64,6 +85,9 @@ function emit(phase: string) {
     pendingInSource: (st?.pending.length ?? 0) + (st?.retryPending?.length ?? 0),
     chatIndex: st ? st.sourcesTotal - st.restOfSources.length : 0,
     sourcesTotal: st?.sourcesTotal ?? 1,
+    albums: st?.albums ?? 0,
+    grandTotal: st?.grandTotal ?? 0,
+    diag: diagLog.slice(-8),
   };
   for (const fn of listeners) fn(p);
 }
@@ -118,6 +142,15 @@ export function hasPending(): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Guard a slow step so one stuck file can't freeze the whole queue.
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timeout: ${label}`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+const DL_TIMEOUT = 240_000; // per-item download+upload cap (ms)
+
 // ---- draining ----
 async function drain(sourceRef: PeerRef): Promise<number[]> {
   const input = deserializePeer(sourceRef);
@@ -140,16 +173,49 @@ function byReferenceMedia(m: Api.Message): Api.TypeInputMedia | null {
   return null;
 }
 
-// Open channels: send the whole batch as ONE album via sendMultiMedia, by reference (no download).
-// Throws if the server refuses (restricted source) so the caller falls back to download + re-upload.
+// Extract a fresh by-reference InputMedia from an UploadMedia result.
+function inputMediaFromUploaded(res: any): Api.TypeInputMedia | null {
+  if (res instanceof Api.MessageMediaPhoto && res.photo) {
+    const p: any = res.photo;
+    return new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id: p.id, accessHash: p.accessHash, fileReference: p.fileReference }) });
+  }
+  if (res instanceof Api.MessageMediaDocument && res.document) {
+    const d: any = res.document;
+    return new Api.InputMediaDocument({ id: new Api.InputDocument({ id: d.id, accessHash: d.accessHash, fileReference: d.fileReference }) });
+  }
+  return null;
+}
+
+// Register one existing message's media on the TARGET by reference — SERVER-SIDE, NO DOWNLOAD.
+// messages.uploadMedia with an InputMedia*ByReference re-registers the file for the target without
+// transferring bytes through the browser. This is what the native engine does, and it works even for
+// "protected" (noforwards) channels, because re-sending media is not a forward. Throws (→ real
+// download+re-upload) only if the server genuinely refuses (e.g. CHAT_FORWARDS_RESTRICTED).
+async function registerByReference(targetInput: any, m: Api.Message): Promise<Api.InputSingleMedia | null> {
+  const media = byReferenceMedia(m);
+  if (!media) return null;
+  const res: any = await tg.raw.invoke(new Api.messages.UploadMedia({ peer: targetInput, media }));
+  const ref = inputMediaFromUploaded(res);
+  if (!ref) return null;
+  return new Api.InputSingleMedia({ media: ref, randomId: helpers.generateRandomBigInt(), message: m.message || "" });
+}
+
+// Send the whole batch as ONE album via sendMultiMedia, by reference (no download). Each item is first
+// registered on the target with uploadMedia-by-reference (server-side), then grouped into one album.
+// Throws if the server refuses (truly restricted source) so the caller falls back to download + re-upload.
 async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Promise<void> {
   const singles: Api.InputSingleMedia[] = [];
   for (const m of msgs) {
-    const media = byReferenceMedia(m);
-    if (media) singles.push(new Api.InputSingleMedia({ media, randomId: helpers.generateRandomBigInt(), message: m.message || "" }));
+    const single = await registerByReference(targetInput, m);
+    if (single) singles.push(single);
   }
   if (!singles.length) throw new Error("no referenceable media");
-  await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
+  try {
+    await tg.raw.invoke(new Api.messages.SendMultiMedia({ peer: targetInput, multiMedia: singles } as any));
+  } catch (e) {
+    diag(`SendMultiMedia(ref) فشل: ${errText(e)}`);
+    throw e;
+  }
 }
 
 // Download one message's media, re-upload it, and return it as an album item referenced server-side.
@@ -158,9 +224,18 @@ async function sendAlbumByReference(targetInput: any, msgs: Api.Message[]): Prom
 async function uploadItemForAlbum(targetInput: any, m: Api.Message): Promise<Api.InputSingleMedia | null> {
   const info = describeMedia(m);
   if (!info) return null;
-  const { blob } = await loadMedia(m, info);
+  // Show live download %, then upload %, so a big file reads as "moving", not frozen.
+  const { blob } = await withTimeout(
+    loadMedia(m, info, (r) => emit(`بينزّل ${Math.round(r * 100)}% (محمي)…`)),
+    DL_TIMEOUT,
+    "download",
+  );
   const file = new File([blob], info.name, { type: info.mime });
-  const handle = await tg.uploadLarge(file);
+  const handle = await withTimeout(
+    tg.uploadLarge(file, (r: number) => emit(`بيرفع ${Math.round(r * 100)}% (محمي)…`)),
+    DL_TIMEOUT,
+    "upload",
+  );
   const doc: any = (m as any).document;
   const uploaded =
     info.kind === "photo" && (m as any).photo
@@ -200,12 +275,13 @@ async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise
       } catch (e) {
         const w = floodSeconds(e);
         if (w != null) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
+        diag(`رفع id${m.id} فشل (محاولة ${attempt + 1}): ${errText(e)}`);
         if (attempt < 2) { await sleep(1500); continue; }
         break;
       }
     }
     if (single) { singles.push(single); done++; emit(`بيحمّل ويرفع (محمي)… +${done}`); }
-    else failed.push(m.id);
+    else { failed.push(m.id); diag(`id${m.id} اتخطّى (فشل الرفع)`); }
   }
   if (singles.length) {
     for (let attempt = 0; ; attempt++) {
@@ -216,6 +292,7 @@ async function sendAlbumReupload(targetInput: any, msgs: Api.Message[]): Promise
         const w = floodSeconds(e);
         if (w != null && attempt < 4) { emit(`انتظار ${w}s…`); await sleep((w + 1) * 1000); continue; }
         // The album send failed — count these items as not saved.
+        diag(`SendMultiMedia(رفع) فشل: ${errText(e)}`);
         for (const m of msgs) if (!failed.includes(m.id)) failed.push(m.id);
         break;
       }
@@ -241,19 +318,21 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
         continue;
       }
       // Can't fetch this batch now — treat as unavailable for this pass.
+      diag(`getMessages فشل: ${errText(e)}`);
       return ids;
     }
   }
-  if (!msgs.length) return ids;
+  if (!msgs.length) { diag(`الدفعة مفيهاش ميديا صالحة (${ids.length} id)`); return ids; }
 
   const foundIds = new Set(msgs.map((m) => m.id));
   const missing = ids.filter((id) => !foundIds.has(id));
 
+  let refErr = "";
   for (let attempt = 0; ; attempt++) {
     try {
       await sendAlbumByReference(targetInput, msgs);
       return missing;
-    } catch (e) {
+    } catch (e: any) {
       const w = floodSeconds(e);
       if (w != null && attempt < 4) {
         emit(`انتظار ${w}s…`);
@@ -261,9 +340,12 @@ async function sendBatch(sourceInput: any, targetInput: any, ids: number[]): Pro
         continue;
       }
       // Reference failed (restricted / expired reference) — download + re-upload.
+      refErr = String(e?.errorMessage || e?.message || e).slice(0, 60);
       break;
     }
   }
+  // Show WHY it is downloading (so a real restriction is distinguishable from a bug).
+  if (refErr) emit(`مرجع رفض (${refErr}) — بينزّل`);
   // Reference failed (restricted / expired reference) — download + re-upload, regrouped into an album of
   // up to 10 (like the native engine). Reuses original attributes so large videos don't stall.
   const failed = await sendAlbumReupload(targetInput, msgs);
@@ -337,15 +419,19 @@ async function runLoop() {
 
       const results = await Promise.all(batches.map((b) => sendBatch(sourceInput, targetInput, b)));
       const failed = results.flat();
+      // An album counts as "sent" when at least one of its items got through.
+      let albumsSent = 0;
+      for (let i = 0; i < batches.length; i++) if (results[i].length < batches[i].length) albumsSent++;
 
       const st3 = load();
       if (!st3) break;
       st3.pending = st3.pending.slice(window.length);
       st3.saved += window.length - failed.length;
+      st3.albums = (st3.albums ?? 0) + albumsSent;
       // Don't count failures as permanently unavailable yet — re-queue them for a retry pass.
       st3.retryPending = [...(st3.retryPending ?? []), ...failed];
       save(st3);
-      emit(`بيحفظ… ${st3.saved} عنصر`);
+      emit(`✅ اتبعت ${st3.albums} ألبوم · ${st3.saved} عنصر`);
       await sleep(300);
     }
   } finally {
@@ -365,7 +451,7 @@ export async function cleanSaveStart(sourceEntity: any, targetEntity: any, targe
     currentSource: source, currentSourceTitle: sourceTitle,
     pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: [], sourcesTotal: 1,
-    total: ids.length, saved: 0, unavailable: 0,
+    total: ids.length, saved: 0, unavailable: 0, albums: 0, grandTotal: ids.length,
   };
   save(st);
   void runLoop();
@@ -382,7 +468,7 @@ export async function cleanSaveStartIds(sourceEntity: any, ids: number[], target
     currentSource: source, currentSourceTitle: sourceTitle,
     pending, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: [], sourcesTotal: 1,
-    total: pending.length, saved: 0, unavailable: 0,
+    total: pending.length, saved: 0, unavailable: 0, albums: 0, grandTotal: pending.length,
   };
   save(st);
   void runLoop();
@@ -400,7 +486,7 @@ export async function collectStart(sources: { entity: any; title: string }[], ta
     currentSource: first.ref, currentSourceTitle: first.title,
     pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: refs.slice(1), sourcesTotal: refs.length,
-    total: ids.length, saved: 0, unavailable: 0,
+    total: ids.length, saved: 0, unavailable: 0, albums: 0, grandTotal: 0,
   };
   save(st);
   void runLoop();

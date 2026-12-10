@@ -133,11 +133,20 @@ export function openProgressSheet(): void {
   progressOpen = true;
   const phase = el("div", { class: "cs-phase", text: "..." });
   const stat = el("div", { class: "hint", text: "" });
+  const log = el("pre", {
+    class: "hint",
+    style: {
+      whiteSpace: "pre-wrap", fontSize: "11px", lineHeight: "1.5", maxHeight: "160px",
+      overflow: "auto", margin: "8px 0 0", padding: "8px", background: "rgba(0,0,0,.25)",
+      borderRadius: "8px", direction: "ltr", textAlign: "left",
+    },
+    text: "",
+  });
   const stopBtn = el("button", { class: "btn danger", text: "⏹️ إيقاف ومسح الطابور", onclick: () => { cleanSaveStop(); } });
   const closeBtn = el("button", { class: "iconbtn", text: "✕", onclick: () => close() });
   const sheet = el("div", { class: "sheet", role: "dialog" }, [
     el("div", { class: "sheet-head" }, [el("div", { class: "title", text: "🫧 Clean Save" }), closeBtn]),
-    el("div", { class: "cs-progress" }, [phase, stat]),
+    el("div", { class: "cs-progress" }, [phase, stat, log]),
     el("div", { class: "sheet-foot" }, [stopBtn]),
   ]);
   const overlay = el("div", { class: "sheet-backdrop" }, [sheet]);
@@ -145,11 +154,18 @@ export function openProgressSheet(): void {
   const close = () => { off(); overlay.remove(); progressOpen = false; };
   const off = onCleanProgress((p) => {
     phase.textContent = p.phase || (p.running ? "..." : "جاهز");
-    stat.textContent =
-      `✅ ${p.saved}` +
-      (p.unavailable ? ` · ⚠️ ${p.unavailable}` : "") +
-      (p.pendingInSource ? ` · باقي ${p.pendingInSource}` : "") +
-      (p.sourcesTotal > 1 ? ` · شات ${p.chatIndex}/${p.sourcesTotal}` : "");
+    const pct = p.grandTotal ? Math.floor(((p.saved + p.unavailable) / p.grandTotal) * 100) : 0;
+    const line1 =
+      `📦 ألبومات: ${p.albums}` +
+      ` · ✅ محفوظ: ${p.saved}` +
+      (p.grandTotal ? ` / ${p.grandTotal} (${pct}%)` : "") +
+      (p.unavailable ? ` · ⚠️ ${p.unavailable}` : "");
+    const line2 =
+      (p.pendingInSource ? `باقي ${p.pendingInSource}` : "") +
+      (p.sourcesTotal > 1 ? `${p.pendingInSource ? " · " : ""}شات ${p.chatIndex}/${p.sourcesTotal}` : "");
+    stat.textContent = line2 ? `${line1}\n${line2}` : line1;
+    stat.style.whiteSpace = "pre-line";
+    if (p.diag && p.diag.length) log.textContent = p.diag.join("\n");
     stopBtn.style.display = p.running ? "" : "none";
   });
 }
@@ -189,6 +205,29 @@ export async function openCleanSaveIds(dialog: Dialog, ids: number[]): Promise<v
   openProgressSheet();
   try {
     await cleanSaveStartIds(dialog.entity ?? dialog.inputEntity, ids, target.entity, target.title, sourceTitle);
+  } catch (e: any) {
+    toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
+  }
+}
+
+/** Start Clean Save for specific ids into an ALREADY-chosen target (e.g. from the
+ *  forward picker when the source is a restricted channel). Shows the progress sheet. */
+export async function startCleanSaveToTarget(
+  srcEntity: any,
+  ids: number[],
+  targetEntity: any,
+  targetTitle: string,
+  sourceTitle: string,
+): Promise<void> {
+  if (!ids.length) { toast("مفيش حاجة للنقل"); return; }
+  if (isRunning() || hasPending()) {
+    toast("فيه عملية شغّالة — أوقفها الأول");
+    openProgressSheet();
+    return;
+  }
+  openProgressSheet();
+  try {
+    await cleanSaveStartIds(srcEntity, ids, targetEntity, targetTitle, sourceTitle);
   } catch (e: any) {
     toast("تعذّر: " + (e?.errorMessage || e?.message || ""));
   }
