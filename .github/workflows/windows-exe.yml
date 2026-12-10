@@ -42,8 +42,30 @@ jobs:
           npx electron-builder --win --publish never
 
       - name: Upload .exe
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: HBOLT-Windows-exe
           path: |
             desktop/release/*.exe
+
+      - name: Download instructions in run summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## ⬇️ HBOLT Windows (.exe) — آخر نسخة"
+            echo ""
+            echo "النسخة دي جاهزة للتنزيل تحت في قسم **Artifacts**:"
+            echo ""
+            echo "1. انزل لتحت الصفحة دي لحد **Artifacts**."
+            echo "2. اضغط **HBOLT-Windows-exe** → بينزل ملف zip."
+            echo "3. فك الضغط: **HBOLT-Portable.exe** (شغّال على طول) أو **HBOLT-Setup.exe** (تثبيت)."
+            echo ""
+            echo "🔖 احفظ اللينك الثابت ده عشان تلاقي آخر نسخة دايمًا في أول القايمة:"
+            echo "https://github.com/${GITHUB_REPOSITORY}/actions/workflows/windows-exe.yml"
+            if [ -n "${{ steps.upload.outputs.artifact-url }}" ]; then
+              echo ""
+              echo "لينك الـ Artifact المباشر لنسخة البناء دي: ${{ steps.upload.outputs.artifact-url }}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
