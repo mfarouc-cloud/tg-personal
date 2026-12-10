@@ -145,11 +145,17 @@ export function openProgressSheet(): void {
   const close = () => { off(); overlay.remove(); progressOpen = false; };
   const off = onCleanProgress((p) => {
     phase.textContent = p.phase || (p.running ? "..." : "جاهز");
-    stat.textContent =
-      `✅ ${p.saved}` +
-      (p.unavailable ? ` · ⚠️ ${p.unavailable}` : "") +
-      (p.pendingInSource ? ` · باقي ${p.pendingInSource}` : "") +
-      (p.sourcesTotal > 1 ? ` · شات ${p.chatIndex}/${p.sourcesTotal}` : "");
+    const pct = p.grandTotal ? Math.floor(((p.saved + p.unavailable) / p.grandTotal) * 100) : 0;
+    const line1 =
+      `📦 ألبومات: ${p.albums}` +
+      ` · ✅ محفوظ: ${p.saved}` +
+      (p.grandTotal ? ` / ${p.grandTotal} (${pct}%)` : "") +
+      (p.unavailable ? ` · ⚠️ ${p.unavailable}` : "");
+    const line2 =
+      (p.pendingInSource ? `باقي ${p.pendingInSource}` : "") +
+      (p.sourcesTotal > 1 ? `${p.pendingInSource ? " · " : ""}شات ${p.chatIndex}/${p.sourcesTotal}` : "");
+    stat.textContent = line2 ? `${line1}\n${line2}` : line1;
+    stat.style.whiteSpace = "pre-line";
     stopBtn.style.display = p.running ? "" : "none";
   });
 }

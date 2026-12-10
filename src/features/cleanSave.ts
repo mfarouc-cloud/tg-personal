@@ -36,6 +36,8 @@ interface CleanState {
   total: number; // drained count of the current source
   saved: number; // cumulative saved across everything
   unavailable: number; // cumulative items that could not be sent
+  albums?: number; // cumulative albums actually sent
+  grandTotal?: number; // total items to transfer (for a % readout)
 }
 
 export interface CleanProgress {
@@ -46,6 +48,8 @@ export interface CleanProgress {
   pendingInSource: number;
   chatIndex: number;
   sourcesTotal: number;
+  albums: number;
+  grandTotal: number;
 }
 
 type Listener = (p: CleanProgress) => void;
@@ -64,6 +68,8 @@ function emit(phase: string) {
     pendingInSource: (st?.pending.length ?? 0) + (st?.retryPending?.length ?? 0),
     chatIndex: st ? st.sourcesTotal - st.restOfSources.length : 0,
     sourcesTotal: st?.sourcesTotal ?? 1,
+    albums: st?.albums ?? 0,
+    grandTotal: st?.grandTotal ?? 0,
   };
   for (const fn of listeners) fn(p);
 }
@@ -387,15 +393,19 @@ async function runLoop() {
 
       const results = await Promise.all(batches.map((b) => sendBatch(sourceInput, targetInput, b)));
       const failed = results.flat();
+      // An album counts as "sent" when at least one of its items got through.
+      let albumsSent = 0;
+      for (let i = 0; i < batches.length; i++) if (results[i].length < batches[i].length) albumsSent++;
 
       const st3 = load();
       if (!st3) break;
       st3.pending = st3.pending.slice(window.length);
       st3.saved += window.length - failed.length;
+      st3.albums = (st3.albums ?? 0) + albumsSent;
       // Don't count failures as permanently unavailable yet — re-queue them for a retry pass.
       st3.retryPending = [...(st3.retryPending ?? []), ...failed];
       save(st3);
-      emit(`بيحفظ… ${st3.saved} عنصر`);
+      emit(`✅ اتبعت ${st3.albums} ألبوم · ${st3.saved} عنصر`);
       await sleep(300);
     }
   } finally {
@@ -415,7 +425,7 @@ export async function cleanSaveStart(sourceEntity: any, targetEntity: any, targe
     currentSource: source, currentSourceTitle: sourceTitle,
     pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: [], sourcesTotal: 1,
-    total: ids.length, saved: 0, unavailable: 0,
+    total: ids.length, saved: 0, unavailable: 0, albums: 0, grandTotal: ids.length,
   };
   save(st);
   void runLoop();
@@ -432,7 +442,7 @@ export async function cleanSaveStartIds(sourceEntity: any, ids: number[], target
     currentSource: source, currentSourceTitle: sourceTitle,
     pending, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: [], sourcesTotal: 1,
-    total: pending.length, saved: 0, unavailable: 0,
+    total: pending.length, saved: 0, unavailable: 0, albums: 0, grandTotal: pending.length,
   };
   save(st);
   void runLoop();
@@ -450,7 +460,7 @@ export async function collectStart(sources: { entity: any; title: string }[], ta
     currentSource: first.ref, currentSourceTitle: first.title,
     pending: ids, retryPending: [], passCount: 0, lastFailedCount: Number.MAX_SAFE_INTEGER,
     restOfSources: refs.slice(1), sourcesTotal: refs.length,
-    total: ids.length, saved: 0, unavailable: 0,
+    total: ids.length, saved: 0, unavailable: 0, albums: 0, grandTotal: 0,
   };
   save(st);
   void runLoop();
