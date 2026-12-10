@@ -607,6 +607,33 @@ class TG {
     return (await this.raw.getMessages(entity, { filter, limit, offsetId } as any)) as unknown as Api.Message[];
   }
 
+  /** Total number of photo/video (or other kind) messages in a chat, as Telegram reports it. */
+  async sharedMediaCount(entity: any, kind: "media" | "files" | "links" | "voice" | "music" = "media"): Promise<number> {
+    const filter =
+      kind === "media"
+        ? new Api.InputMessagesFilterPhotoVideo()
+        : kind === "files"
+          ? new Api.InputMessagesFilterDocument()
+          : kind === "links"
+            ? new Api.InputMessagesFilterUrl()
+            : kind === "voice"
+              ? new Api.InputMessagesFilterRoundVoice()
+              : new Api.InputMessagesFilterMusic();
+    try {
+      const res: any = await this.raw.invoke(
+        new Api.messages.Search({
+          peer: await this.inputPeer(entity),
+          q: "",
+          filter,
+          minDate: 0, maxDate: 0, offsetId: 0, addOffset: 0, limit: 1, maxId: 0, minId: 0, hash: bigInt(0),
+        } as any),
+      );
+      return Number(res?.count ?? (res?.messages?.length ?? 0));
+    } catch {
+      return 0;
+    }
+  }
+
   /** Group/channel members (recent first). */
   async getMembers(entity: any, offset = 0, limit = 100): Promise<{ users: any[]; parts: Map<string, any> }> {
     if (entity instanceof Api.Chat) {

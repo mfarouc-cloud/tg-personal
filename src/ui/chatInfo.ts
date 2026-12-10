@@ -187,6 +187,27 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       num,
     ]);
   }
+
+  // Real media count (as Telegram reports it) + how many are loaded so far.
+  let totalCount = 0;
+  let countEl: HTMLElement | null = null;
+  const AUTO_CAP = 6000; // auto-load this many into the grid; beyond it, scroll loads more (DOM perf).
+  function updateCount() {
+    if (!countEl) return;
+    const t = totalCount ? ` / ${totalCount}` : "";
+    const done = reachedEnd || (totalCount && loaded.length >= totalCount);
+    countEl.textContent = `📷 ${loaded.length}${t}${done ? " ✓" : " …"}`;
+  }
+  async function autoFillMedia() {
+    // Keep pulling pages in the background so the grid isn't stuck at one screenful.
+    while (!reachedEnd && current === "media" && loaded.length < AUTO_CAP) {
+      const before = loaded.length;
+      await loadMore();
+      if (loaded.length === before) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
   const galleryBar = el("div", { class: "gallery-bar", style: { display: "none" } });
   const selCount = el("span", { class: "count" });
   galleryBar.append(
@@ -271,6 +292,8 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
     loaded = [];
     reachedEnd = false;
     gridEl = null;
+    countEl = null;
+    totalCount = 0;
     setSelecting(false);
     panel.replaceChildren(el("div", { class: "center small" }, [el("div", { class: "spinner" })]));
     try {
@@ -287,14 +310,22 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
                 el("button", { class: "btn small", text: "📦 Collect", onclick: () => void openCollect() }),
                 el("button", { class: "btn small", text: "⤓ من هنا للآخر", onclick: () => { anchorMode = true; setSelecting(true); toast("دوس على أول صورة/فيديو عايز تبدأ منه"); } }),
                 ...(cleanSaveHasPending() ? [el("button", { class: "btn small", text: "🔄 Resume", onclick: () => resumeCleanSave() })] : []),
+                (countEl = el("span", { class: "hint", style: { alignSelf: "center" }, text: "📷 …" })),
                 makeZoomControl(),
               ]
             : []),
         ]),
       );
-      if (msgs.length < 100) reachedEnd = true;
+      if (!msgs.length) reachedEnd = true;
       appendItems(msgs);
       panel.append(galleryBar);
+      // Show the REAL total media count (as Telegram reports it) and keep auto-loading
+      // in the background so the whole list fills without endless manual scrolling.
+      if (current === "media") {
+        void tg.sharedMediaCount(entity, "media").then((n) => { totalCount = n; updateCount(); });
+        void autoFillMedia();
+      }
+      updateCount();
     } catch {
       panel.replaceChildren(el("div", { class: "center hint", text: "تعذّر التحميل" }));
     }
@@ -305,12 +336,16 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
     loadingMore = true;
     try {
       const more = await tg.sharedMedia(entity, current, loaded[loaded.length - 1].id, 100);
-      if (more.length < 100) reachedEnd = true;
-      appendItems(more.filter((m) => m instanceof Api.Message));
+      const msgs = more.filter((m) => m instanceof Api.Message) as Api.Message[];
+      // Only stop when a page comes back EMPTY. A filtered media search often returns fewer than the
+      // limit while thousands still remain, so "< 100" was cutting the list off early (~2000).
+      if (!msgs.length) reachedEnd = true;
+      else appendItems(msgs);
     } catch {
       /* retry on next scroll */
     }
     loadingMore = false;
+    updateCount();
   }
   body.addEventListener("scroll", () => {
     if (body.scrollTop + body.clientHeight > body.scrollHeight - 600) void loadMore();
@@ -343,6 +378,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       }
     }
     paintPicked();
+    updateCount();
   }
 
   function gridCell(m: Api.Message): HTMLElement | null {
