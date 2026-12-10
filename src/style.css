@@ -1933,4 +1933,8 @@ textarea {
 .cs-progress { padding: 18px; text-align: center; }
 .cs-phase { font-size: 16px; font-weight: 700; margin-bottom: 10px; }
 .cs-check { margin-inline-start: auto; color: var(--accent, #3aa0ff); font-weight: 800; }
-.gallery-tools { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 10px; }
+.gallery-tools {
+  display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 10px;
+  position: sticky; top: 0; z-index: 20;
+  background: var(--bg); border-bottom: 1px solid var(--surface-2);
+}
