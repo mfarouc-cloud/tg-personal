@@ -206,6 +206,21 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
       if (loaded.length === before) break;
       await new Promise((r) => setTimeout(r, 120));
     }
+    applySort();
+  }
+
+  // Sort the loaded media grid: 0 = newest first (load order), 1 = biggest first, 2 = smallest first.
+  let sortMode: 0 | 1 | 2 = 0;
+  function applySort() {
+    if (!gridEl) return;
+    const cells = Array.from(gridEl.querySelectorAll<HTMLElement>(".mg-cell"));
+    cells.sort((a, b) => {
+      if (sortMode === 0) return Number(b.dataset.mid || 0) - Number(a.dataset.mid || 0); // newest first
+      const sa = Number(a.dataset.size || 0);
+      const sb = Number(b.dataset.size || 0);
+      return sortMode === 1 ? sb - sa : sa - sb; // biggest / smallest first
+    });
+    for (const c of cells) gridEl.append(c); // re-append in sorted order (keeps loaded thumbnails)
   }
 
   const galleryBar = el("div", { class: "gallery-bar", style: { display: "none" } });
@@ -310,6 +325,12 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
                 el("button", { class: "btn small", text: "📦 Collect", onclick: () => void openCollect() }),
                 el("button", { class: "btn small", text: "⤓ من هنا للآخر", onclick: () => { anchorMode = true; setSelecting(true); toast("دوس على أول صورة/فيديو عايز تبدأ منه"); } }),
                 ...(cleanSaveHasPending() ? [el("button", { class: "btn small", text: "🔄 Resume", onclick: () => resumeCleanSave() })] : []),
+                (() => {
+                  const labels = ["↕ الترتيب: الأحدث", "⬇ الأكبر حجمًا", "⬆ الأصغر حجمًا"];
+                  const b = el("button", { class: "btn small", text: labels[sortMode] });
+                  b.onclick = () => { sortMode = ((sortMode + 1) % 3) as 0 | 1 | 2; b.textContent = labels[sortMode]; applySort(); };
+                  return b;
+                })(),
                 (countEl = el("span", { class: "hint", style: { alignSelf: "center" }, text: "📷 …" })),
                 makeZoomControl(),
               ]
@@ -384,7 +405,7 @@ export function renderChatInfo(dialog: Dialog, nav: InfoNav): void {
   function gridCell(m: Api.Message): HTMLElement | null {
     const info = describeMedia(m);
     if (!info) return null;
-    const cell = el("button", { class: "mg-cell", "data-mid": String(m.id) }, [
+    const cell = el("button", { class: "mg-cell", "data-mid": String(m.id), "data-size": String(info.size ?? 0) }, [
       el("span", { class: "mg-check" }),
       ...(info.kind !== "photo" ? [el("span", { class: "mg-dur", text: "▶ " + fmtDuration(info.duration) })] : []),
     ]);
