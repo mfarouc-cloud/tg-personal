@@ -174,7 +174,10 @@ jobs:
           -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
-          cmake --build ..\out --config Release --parallel
+          rem Cap concurrent cl.exe (CL_MPCount) so the big generated TUs
+          rem (qrc_emoji_*, PCH-heavy units) don't exhaust the 16 GB runner
+          rem RAM -> C3859/C1076. One project at a time, 2 compilers each.
+          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=2
 
       - name: Collect artifact.
         shell: bash

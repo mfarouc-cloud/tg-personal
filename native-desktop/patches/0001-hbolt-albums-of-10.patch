@@ -1,0 +1,44 @@
+diff --git a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+index 7b6bb9b3c..5a1e53b03 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
++++ b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+@@ -138,23 +138,29 @@ static Ui::PreparedList prepareMedia(not_null<Main::Session*> session,
+ 
+ 	const auto startItem = items[i];
+ 	const auto media = startItem->media();
+-	const auto groupId = startItem->groupId();
+ 
+ 	append(media);
+ 
+-	if (!groupId.value) {
+-		return list;
+-	}
+-
+-	for (int k = i + 1; k < items.size(); ++k) {
++	// HBOLT: repack forwarded media into fresh albums of up to 10, regardless
++	// of the original grouping (6000 single messages -> 600 albums of 10).
++	// Reuses AyuGram's existing download + re-upload + album-send plumbing;
++	// only the chunking boundary changes from groupId to a fixed count.
++	// Zero-loss: never advance past an item we did not actually append.
++	constexpr auto kHboltAlbumSize = 10;
++	for (int k = i + 1;
++		k < int(items.size()) && int(list.files.size()) < kHboltAlbumSize;
++		++k) {
+ 		const auto nextItem = items[k];
+-		if (nextItem->groupId() != groupId) {
++		const auto nextMedia = nextItem->media();
++		if (!nextMedia || !mediaDownloadable(nextMedia)) {
+ 			break;
+ 		}
+-		if (const auto nextMedia = nextItem->media()) {
+-			append(nextMedia);
+-			i = k;
++		const auto before = list.files.size();
++		append(nextMedia);
++		if (list.files.size() == before) {
++			break;
+ 		}
++		i = k;
+ 	}
+ 	return list;
+ }
