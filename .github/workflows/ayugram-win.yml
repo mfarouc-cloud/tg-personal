@@ -151,6 +151,19 @@ jobs:
           set CARGO_INCREMENTAL=0
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
 
+      - name: Free up disk (prune library intermediates, keep .lib/headers/tools).
+        shell: bash
+        run: |
+          PRUNE="$GITHUB_WORKSPACE/tg-personal/native-desktop/libraries_prune.sh"
+          LIBS="$(cygpath -u "$LibrariesPath")"
+          echo "Before prune:"; df -h "$LIBS" | tail -1
+          bash "$PRUNE" "$LIBS" tdesktop_rust/out \
+            -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' \
+            -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' \
+            -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' \
+            -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' || true
+          echo "After prune:"; df -h "$LIBS" | tail -1
+
       - name: AyuGram build (Release).
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
