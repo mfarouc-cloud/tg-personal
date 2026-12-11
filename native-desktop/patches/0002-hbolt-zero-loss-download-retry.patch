@@ -1,0 +1,50 @@
+diff --git a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+index 7b6bb9b3c..7c895f461 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
++++ b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+@@ -366,10 +366,41 @@ void forwardMessages(
+ 	if (!toBeDownloaded.empty()) {
+ 		state->state = ForwardState::State::Downloading;
+ 		state->updateBottomBar(*session, &peer->id, ForwardState::State::Downloading);
+-		documentPaths = AyuSync::loadDocuments(
+-			session,
+-			toBeDownloaded,
+-			[state] { return state->stopRequested.load(); });
++		// HBOLT zero-loss: retry downloads so a transient failure (timeout,
++		// dropped reference) never silently drops media from the album.
++		// loadDocuments is idempotent for already-completed items (a photo or
++		// document already at its exact expected size is skipped), so each
++		// extra pass only re-attempts the ones still missing. We stop early as
++		// soon as every downloadable document has a path, or on cancel.
++		constexpr auto kHboltMaxDownloadPasses = 5;
++		for (auto pass = 0; pass != kHboltMaxDownloadPasses; ++pass) {
++			if (state->stopRequested) {
++				break;
++			}
++			const auto passPaths = AyuSync::loadDocuments(
++				session,
++				toBeDownloaded,
++				[state] { return state->stopRequested.load(); });
++			for (const auto &[doc, docPath] : passPaths) {
++				documentPaths.emplace(doc, docPath);
++			}
++			auto stillMissing = false;
++			for (const auto item : toBeDownloaded) {
++				const auto media = item->media();
++				if (!media) {
++					continue;
++				}
++				if (const auto document = media->document()) {
++					if (documentPaths.find(document) == documentPaths.end()) {
++						stillMissing = true;
++						break;
++					}
++				}
++			}
++			if (!stillMissing) {
++				break;
++			}
++		}
+ 	}
+ 	if (state->stopRequested) {
+ 		state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
