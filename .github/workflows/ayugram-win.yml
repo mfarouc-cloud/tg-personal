@@ -64,6 +64,15 @@ jobs:
           git checkout "$AYU_REF"
           git submodule update --init --recursive --depth 1
 
+      - name: Patch prepare.py for current msys2 mirrors.
+        shell: bash
+        run: |
+          PREP="$TBUILD/$REPO_NAME/Telegram/build/prepare/prepare.py"
+          # msys2 dropped the mingw64 build of diffutils; use the base msys package.
+          sed -i 's/mingw-w64-x86_64-diffutils/diffutils/' "$PREP"
+          echo "--- msys64 package list after patch ---"
+          grep -n "diffutils\|mingw-w64-x86_64-nasm\|pacman -Syu" "$PREP" | head
+
       - name: Apply HBOLT patches (stage 2, if any).
         shell: bash
         run: |
