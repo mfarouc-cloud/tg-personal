@@ -106,6 +106,27 @@ jobs:
           sdk: ${{ env.SDK }}
           toolset: "14.44"
 
+      - name: Ensure ATL for active toolset (breakpad needs atlbase.h).
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:VCToolsInstallDir 'atlmfc'
+          $hdr = Join-Path $dst 'include\atlbase.h'
+          if (Test-Path $hdr) {
+            Write-Host "ATL already present for active toolset: $dst"
+          } else {
+            Write-Host "ATL missing for active toolset ($env:VCToolsInstallDir); searching for a donor..."
+            $donor = Get-ChildItem -Path @(
+              'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\atlmfc\include\atlbase.h',
+              'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\atlmfc\include\atlbase.h'
+            ) -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $donor) { Write-Error 'No ATL donor toolset found on the runner.'; exit 1 }
+            $donorAtl = Split-Path (Split-Path $donor.FullName)   # ...\atlmfc
+            Write-Host "Copying ATL from $donorAtl -> $dst"
+            Copy-Item -Path $donorAtl -Destination $dst -Recurse -Force
+            if (-not (Test-Path $hdr)) { Write-Error 'ATL copy failed.'; exit 1 }
+            Write-Host "ATL now available at $dst"
+          }
+
       - name: NuGet sources.
         run: |
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
