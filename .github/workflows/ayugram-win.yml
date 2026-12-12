@@ -129,8 +129,9 @@ jobs:
           grep -q 'MediaType::PhotoVideo'    "$GRID"  || { echo "::error::unified-grid marker missing"; exit 1; }
           grep -q 'HBolt Desktop'            "$VER"   || { echo "::error::rebrand marker missing"; exit 1; }
           grep -q 'hboltCleanSave'           "$LISTW" || { echo "::error::clean-save marker missing"; exit 1; }
+          grep -q 'hboltCleanSaveAll'        "$LISTW" || { echo "::error::clean-save-all marker missing"; exit 1; }
           grep -q 'hboltSelectFrom'          "$LISTW" || { echo "::error::select-range marker missing"; exit 1; }
-          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save + select-range"
+          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save(+all) + select-range"
 
       - name: First set up.
         shell: bash

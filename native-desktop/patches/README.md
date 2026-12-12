@@ -16,6 +16,7 @@ apply or if its marker is missing.
 | 0003 | `unified-media-grid` | Info → Media shows photos **and** videos together in one grid (`PhotoVideo`), original order, mixed albums kept together — no separate Photos/Videos tabs. |
 | 0004 | `rebrand` | App name, data folder and executable become **HBolt** (no upstream fork name in the UI or the exe). |
 | 0005 | `select-range-and-clean-save` | Media grid gains **Select from here to the last** and **Select all media** (both span photos+videos), plus **Clean Save**: send the selection to any chat/channel/group (or Saved Messages) without the sender's name. Restricted media is re-uploaded automatically, rebuilt into albums (0001), retried (0002), with the live progress/counter bar. |
+| 0006 | `clean-save-all` | One click **Clean Save all media (first to last)**: loads the WHOLE media history (photos+videos) via the shared-media viewer, then Clean Saves every item at once — choose destination, no sender name, albums, zero loss, progress bar. |
 
 ## Media-only scope
 

@@ -1,0 +1,86 @@
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index d16e848a2..72646c2d6 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_document.h"
+ #include "data/data_session.h"
+ #include "data/data_types.h"
++#include "data/data_sparse_ids.h"
+ #include "data/data_stories.h"
+ #include "data/data_file_click_handler.h"
+ #include "data/data_file_origin.h"
+@@ -1662,6 +1663,10 @@ void ListWidget::showContextMenu(
+ 				u"Select all media"_q,
+ 				crl::guard(this, [=] { hboltSelectFrom(nullptr); }),
+ 				&st::menuIconSelect);
++			_contextMenu->addAction(
++				u"Clean Save all media (first to last)"_q,
++				crl::guard(this, [this] { hboltCleanSaveAll(); }),
++				&st::menuIconForward);
+ 			if (selectionData.canDelete) {
+ 				if (_controller->isDownloads()) {
+ 					_contextMenu->addAction(
+@@ -2118,6 +2123,48 @@ void ListWidget::hboltCleanSave() {
+ 		})));
+ }
+ 
++void ListWidget::hboltCleanSaveAll() {
++	// Load the WHOLE media history (photos AND videos), then Clean Save every
++	// item at once: pick a destination, send without the sender's name.
++	// Restricted media is re-uploaded as albums (0001) with zero-loss retry
++	// (0002) and the live progress / counter bar.
++	const auto done = std::make_shared<bool>(false);
++	constexpr auto kHboltLoadAll = 1000000;
++	_controller->mediaSource(
++		ServerMaxMsgId - 1,
++		kHboltLoadAll,
++		kHboltLoadAll
++	) | rpl::on_next([=](SparseIdsMergedSlice &&slice) {
++		if (*done) {
++			return;
++		}
++		const auto full = slice.fullCount();
++		if (!full || slice.size() < *full) {
++			return; // keep waiting until the entire history has loaded
++		}
++		*done = true;
++		auto ids = MessageIdsList();
++		ids.reserve(slice.size());
++		for (auto i = 0; i != slice.size(); ++i) {
++			ids.push_back(slice[i]);
++		}
++		if (ids.empty()) {
++			return;
++		}
++		setActionBoxWeak(Window::ShowForwardMessagesBox(
++			_controller->parentController(),
++			Data::ForwardDraft{
++				.ids = std::move(ids),
++				.options = Data::ForwardOptions::NoSenderNames,
++			},
++			crl::guard(this, [weak = base::make_weak(this)] {
++				if (const auto strong = weak.get()) {
++					strong->clearSelected();
++				}
++			})));
++	}, lifetime());
++}
++
+ bool ListWidget::isItemUnderPressSelected() const {
+ 	return itemUnderPressSelection() != _selected.end();
+ }
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.h b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+index 3a603997f..4bb5e7400 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.h
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+@@ -296,6 +296,9 @@ private:
+ 	// item after it. Works across photos AND videos in the unified grid.
+ 	void hboltSelectFrom(HistoryItem *from);
+ 	void hboltCleanSave();
++	// HBolt: load the ENTIRE media history (photos + videos) and Clean Save
++	// every item at once — first to last, zero loss, as albums.
++	void hboltCleanSaveAll();
+ 	[[nodiscard]] SelectedMap::iterator itemUnderPressSelection();
+ 	[[nodiscard]] auto itemUnderPressSelection() const
+ 		-> SelectedMap::const_iterator;
