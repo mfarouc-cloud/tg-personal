@@ -1,0 +1,115 @@
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index 9180b254f..627c91724 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_peer_values.h"
+ #include "data/data_document.h"
+ #include "data/data_session.h"
++#include "data/data_types.h"
+ #include "data/data_stories.h"
+ #include "data/data_file_click_handler.h"
+ #include "data/data_file_origin.h"
+@@ -1592,6 +1593,12 @@ void ListWidget::showContextMenu(
+ 					forwardSelected();
+ 				}),
+ 				&st::menuIconForward);
++			_contextMenu->addAction(
++				u"Clean Save \xF0\x9F\x97\x82"_q,
++				crl::guard(this, [this] {
++					hboltCleanSave();
++				}),
++				&st::menuIconForward);
+ 		}
+ 		if (canDeleteAll()) {
+ 			_contextMenu->addAction(
+@@ -1646,6 +1653,15 @@ void ListWidget::showContextMenu(
+ 					crl::guard(this, [=] { forwardItem(globalId); }),
+ 					&st::menuIconForward);
+ 			}
++			// HBolt: range + all selection across photos AND videos.
++			_contextMenu->addAction(
++				u"Select from here to the last"_q,
++				crl::guard(this, [=] { hboltSelectFrom(item); }),
++				&st::menuIconSelect);
++			_contextMenu->addAction(
++				u"Select all media"_q,
++				crl::guard(this, [=] { hboltSelectFrom(nullptr); }),
++				&st::menuIconSelect);
+ 			if (selectionData.canDelete) {
+ 				if (_controller->isDownloads()) {
+ 					_contextMenu->addAction(
+@@ -2051,6 +2067,57 @@ void ListWidget::toggleItemSelection(not_null<HistoryItem*> item) {
+ 	}
+ }
+ 
++void ListWidget::hboltSelectFrom(HistoryItem *from) {
++	auto started = (from == nullptr);
++	auto changed = false;
++	for (const auto &section : _sections) {
++		for (const auto &layout : section.items()) {
++			const auto item = layout->getItem();
++			if (!started) {
++				if (item == from) {
++					started = true;
++				} else {
++					continue;
++				}
++			}
++			if (ChangeItemSelection(
++					_selected,
++					item,
++					_provider->computeSelectionData(item, FullSelection),
++					_selectedLimit)) {
++				changed = true;
++			}
++		}
++	}
++	if (changed) {
++		pushSelectedItems();
++		update();
++	}
++}
++
++void ListWidget::hboltCleanSave() {
++	auto ids = collectSelectedIds();
++	if (ids.empty()) {
++		return;
++	}
++	// Clean Save: pick any chat/channel/group (or Saved Messages) and send the
++	// media without the original sender's name. Restricted media is routed
++	// through AyuForward (re-upload) automatically by ApiWrap::forwardMessages,
++	// which rebuilds albums (HBolt), retries downloads (zero-loss) and shows a
++	// live progress / counter bar while it runs.
++	setActionBoxWeak(Window::ShowForwardMessagesBox(
++		_controller->parentController(),
++		Data::ForwardDraft{
++			.ids = std::move(ids),
++			.options = Data::ForwardOptions::NoSenderNames,
++		},
++		crl::guard(this, [weak = base::make_weak(this)] {
++			if (const auto strong = weak.get()) {
++				strong->clearSelected();
++			}
++		})));
++}
++
+ bool ListWidget::isItemUnderPressSelected() const {
+ 	return itemUnderPressSelection() != _selected.end();
+ }
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.h b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+index 8518f5ff2..3a603997f 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.h
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+@@ -291,6 +291,11 @@ private:
+ 		HistoryItem *item,
+ 		TextSelection selection);
+ 	void toggleItemSelection(not_null<HistoryItem*> item);
++	// HBolt: select a whole range (or everything) in one go. If `from` is
++	// null, selects every loaded item; otherwise selects `from` and every
++	// item after it. Works across photos AND videos in the unified grid.
++	void hboltSelectFrom(HistoryItem *from);
++	void hboltCleanSave();
+ 	[[nodiscard]] SelectedMap::iterator itemUnderPressSelection();
+ 	[[nodiscard]] auto itemUnderPressSelection() const
+ 		-> SelectedMap::const_iterator;

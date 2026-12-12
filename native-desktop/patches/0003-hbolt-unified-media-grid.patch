@@ -1,0 +1,16 @@
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_shared_media_classic.cpp b/Telegram/SourceFiles/info/profile/info_profile_shared_media_classic.cpp
+index 7f05d48db..77e90403e 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_shared_media_classic.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_shared_media_classic.cpp
+@@ -352,8 +352,9 @@ object_ptr<Ui::SlideWrap<Ui::RpWidget>> SetupSharedMediaClassic(
+ 		addPeerGiftsButton(peer, st::infoIconMediaGifts);
+ 		addSavedSublistButton(peer, st::infoIconMediaSaved);
+ 	}
+-	addMediaButton(MediaType::Photo, st::infoIconMediaPhoto);
+-	addMediaButton(MediaType::Video, st::infoIconMediaVideo);
++	// HBolt: one unified "Media" grid holding photos AND videos together, in
++	// original order, so mixed albums are not split into two separate tabs.
++	addMediaButton(MediaType::PhotoVideo, st::infoIconMediaPhoto);
+ 	addMediaButton(MediaType::File, st::infoIconMediaFile);
+ 	addMediaButton(MediaType::MusicFile, st::infoIconMediaAudio);
+ 	addMediaButton(MediaType::Link, st::infoIconMediaLink);

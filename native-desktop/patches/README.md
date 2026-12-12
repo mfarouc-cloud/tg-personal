@@ -1,28 +1,28 @@
-# HBOLT desktop patches (Stage 2)
+# HBolt Desktop — media patches
 
-These unified diffs are applied, in filename order, on top of the pinned
-AyuGram Desktop source during the Windows build
-(`.github/workflows/ayugram-win.yml`). Each one re-implements an HBOLT media
-behaviour in C++ on top of AyuGram's existing `AyuForward` engine (which
-already does: save restricted media, download + re-upload protected media,
-album sending, progress bar, stop/cancel, send-to-topic).
+A native Windows Telegram Desktop client focused **only on media**: pull every
+photo and video out of a chat (restricted channels included), with zero loss,
+repacked into albums. Built on the Telegram Desktop codebase; **not** branded as
+or affiliated with any upstream fork — this is a personal build.
 
-## Applied patches
+Patches are applied in order on top of the pinned upstream source during CI
+(`.github/workflows/ayugram-win.yml`). The build aborts if any patch fails to
+apply or if its marker is missing.
 
-- **0001-hbolt-albums-of-10** — Repacks forwarded media into fresh albums of
-  up to 10, regardless of the original grouping (e.g. 6000 single messages →
-  600 albums of 10). This is the headline media feature.
-- **0002-hbolt-zero-loss-download-retry** — Retries downloads (up to 5 passes,
-  idempotent — completed items are skipped) so a transient failure never
-  silently drops media from an album. This is the "ZERO loss" guarantee.
+| # | Patch | What it does |
+|---|-------|--------------|
+| 0001 | `albums-of-10` | Repacks forwarded/saved media into fresh albums of up to 10 (`kHboltAlbumSize`). 6000 items → ~600 album messages. |
+| 0002 | `zero-loss-download-retry` | Idempotent bounded retry around the media download pass (`kHboltMaxDownloadPasses`) so a transient failure never silently drops media. |
+| 0003 | `unified-media-grid` | Info → Media shows photos **and** videos together in one grid (`PhotoVideo`), original order, mixed albums kept together — no separate Photos/Videos tabs. |
+| 0004 | `rebrand` | App name, data folder and executable become **HBolt** (no upstream fork name in the UI or the exe). |
+| 0005 | `select-range-and-clean-save` | Media grid gains **Select from here to the last** and **Select all media** (both span photos+videos), plus **Clean Save**: send the selection to any chat/channel/group (or Saved Messages) without the sender's name. Restricted media is re-uploaded automatically, rebuilt into albums (0001), retried (0002), with the live progress/counter bar. |
 
-## HBOLT iOS features already native in AyuGram Desktop
+## Media-only scope
 
-No patch needed — AyuGram provides these already: saving restricted/protected
-content, download + re-upload forward of protected media, grouped-album send,
-progress indicator, stop/cancel, and send-to-forum-topic.
+Non-media features of the upstream fork are intentionally left unused. We only
+build on the parts of its structure needed for the media workflow above.
 
-## HBOLT iOS features that do NOT port to desktop
+## Still to come (next build)
 
-iOS-platform-specific, no desktop equivalent: app groups, keychain, iOS SDK
-shims, stealth/decoy screens, hide-chats, and the iOS app icon/branding.
+- Collect media from **many** chats into one chat.
+- Clean Save **resume / stop** controls surfaced as explicit buttons.

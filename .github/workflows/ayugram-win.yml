@@ -1,10 +1,9 @@
-name: Build AyuGram (Windows .exe)
+name: Build HBolt (Windows .exe)
 
-# Builds a native Windows desktop Telegram client (AyuGram, a Telegram Desktop fork that
-# already supports saving from restricted channels) as an .exe, so it has real local caching
-# and full native speed. Based on Telegram Desktop's official Windows CI.
-#
-# Stage 2 (HBOLT bulk "save all media as albums") is applied from native-desktop/patches/.
+# Builds HBolt, a native Windows desktop Telegram client focused on media:
+# pull every photo/video (restricted channels included) with zero loss, as
+# albums. Built on the Telegram Desktop codebase with real local caching and
+# full native speed. Media patches are applied from native-desktop/patches/.
 
 on:
   workflow_dispatch:
@@ -104,9 +103,17 @@ jobs:
           fi
           cd "$TBUILD/$REPO_NAME"
           git config user.email "build@local"; git config user.name "build"
-          # Defensive: ensure the file we patch is LF even if autocrlf slipped through.
+          # Defensive: ensure the files we patch are LF even if autocrlf slipped through.
           FWD="Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp"
-          [ -f "$FWD" ] && sed -i 's/\r$//' "$FWD"
+          GRID="Telegram/SourceFiles/info/profile/info_profile_shared_media_classic.cpp"
+          VER="Telegram/SourceFiles/core/version.h"
+          LISTW="Telegram/SourceFiles/info/media/info_media_list_widget.cpp"
+          for f in "$FWD" "$GRID" "$VER" "$LISTW" \
+                   "Telegram/SourceFiles/core/launcher.cpp" \
+                   "Telegram/SourceFiles/info/media/info_media_list_widget.h" \
+                   "Telegram/CMakeLists.txt"; do
+            [ -f "$f" ] && sed -i 's/\r$//' "$f"
+          done
           for p in "$PATCHES"/*.patch; do
             echo "== Applying $(basename "$p") =="
             if ! git apply --ignore-whitespace --whitespace=nowarn "$p"; then
@@ -117,9 +124,13 @@ jobs:
           done
           # Prove the HBOLT code is actually in the tree now; fail loudly if not.
           echo "== Verifying HBOLT markers are present in source =="
-          grep -q 'kHboltAlbumSize'        "$FWD" || { echo "::error::albums-of-10 marker missing"; exit 1; }
-          grep -q 'kHboltMaxDownloadPasses' "$FWD" || { echo "::error::zero-loss marker missing"; exit 1; }
-          echo "HBOLT patches verified present: kHboltAlbumSize + kHboltMaxDownloadPasses"
+          grep -q 'kHboltAlbumSize'          "$FWD"   || { echo "::error::albums-of-10 marker missing"; exit 1; }
+          grep -q 'kHboltMaxDownloadPasses'  "$FWD"   || { echo "::error::zero-loss marker missing"; exit 1; }
+          grep -q 'MediaType::PhotoVideo'    "$GRID"  || { echo "::error::unified-grid marker missing"; exit 1; }
+          grep -q 'HBolt Desktop'            "$VER"   || { echo "::error::rebrand marker missing"; exit 1; }
+          grep -q 'hboltCleanSave'           "$LISTW" || { echo "::error::clean-save marker missing"; exit 1; }
+          grep -q 'hboltSelectFrom'          "$LISTW" || { echo "::error::select-range marker missing"; exit 1; }
+          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save + select-range"
 
       - name: First set up.
         shell: bash
@@ -218,7 +229,7 @@ jobs:
             Write-Host "pagefile tweak skipped: $($_.Exception.Message)"
           }
 
-      - name: AyuGram build (Release).
+      - name: HBolt build (Release).
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
           call configure.bat x64 ^
@@ -245,6 +256,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         name: Upload .exe
         with:
-          name: AyuGram-Windows-exe
+          name: HBolt-Windows-exe
           path: artifact/
           retention-days: 5
