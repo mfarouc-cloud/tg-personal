@@ -58,6 +58,12 @@ jobs:
       - name: Clone AyuGram (recursive).
         shell: bash
         run: |
+          # Keep the working tree byte-identical to the repo (LF line endings).
+          # The Windows runner defaults to core.autocrlf=true, which rewrites every
+          # source file to CRLF on checkout; our LF-based HBOLT patches then fail to
+          # apply ("patch does not apply"). LF source compiles fine with MSVC.
+          git config --global core.autocrlf false
+          git config --global core.eol lf
           git clone --recursive --depth 1 https://github.com/AyuGram/AyuGramDesktop.git "$TBUILD/$REPO_NAME"
           cd "$TBUILD/$REPO_NAME"
           git fetch --depth 1 origin "$AYU_REF"
@@ -87,20 +93,33 @@ jobs:
           echo "--- MSVC debug info format after patch ---"
           grep -n "MSVC_DEBUG_INFORMATION_FORMAT" -A2 "$VARS"
 
-      - name: Apply HBOLT patches (stage 2, if any).
+      - name: Apply HBOLT patches (stage 2).
         shell: bash
         run: |
+          set -euo pipefail
           PATCHES="$GITHUB_WORKSPACE/tg-personal/native-desktop/patches"
-          if [ -d "$PATCHES" ] && ls "$PATCHES"/*.patch >/dev/null 2>&1; then
-            cd "$TBUILD/$REPO_NAME"
-            git config user.email "build@local"; git config user.name "build"
-            for p in "$PATCHES"/*.patch; do
-              echo "Applying $(basename "$p")"
-              git apply --3way "$p" || git apply "$p"
-            done
-          else
-            echo "No HBOLT patches yet (stage 1 — plain AyuGram)."
+          if [ ! -d "$PATCHES" ] || ! ls "$PATCHES"/*.patch >/dev/null 2>&1; then
+            echo "::error::No HBOLT patches found at $PATCHES"
+            exit 1
           fi
+          cd "$TBUILD/$REPO_NAME"
+          git config user.email "build@local"; git config user.name "build"
+          # Defensive: ensure the file we patch is LF even if autocrlf slipped through.
+          FWD="Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp"
+          [ -f "$FWD" ] && sed -i 's/\r$//' "$FWD"
+          for p in "$PATCHES"/*.patch; do
+            echo "== Applying $(basename "$p") =="
+            if ! git apply --ignore-whitespace --whitespace=nowarn "$p"; then
+              echo "::error::patch $(basename "$p") FAILED to apply — aborting build"
+              git apply --ignore-whitespace --check -v "$p" || true
+              exit 1
+            fi
+          done
+          # Prove the HBOLT code is actually in the tree now; fail loudly if not.
+          echo "== Verifying HBOLT markers are present in source =="
+          grep -q 'kHboltAlbumSize'        "$FWD" || { echo "::error::albums-of-10 marker missing"; exit 1; }
+          grep -q 'kHboltMaxDownloadPasses' "$FWD" || { echo "::error::zero-loss marker missing"; exit 1; }
+          echo "HBOLT patches verified present: kHboltAlbumSize + kHboltMaxDownloadPasses"
 
       - name: First set up.
         shell: bash
