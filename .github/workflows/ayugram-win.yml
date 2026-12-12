@@ -73,6 +73,20 @@ jobs:
           echo "--- msys64 package list after patch ---"
           grep -n "diffutils\|mingw-w64-x86_64-nasm\|pacman -Syu" "$PREP" | head
 
+      - name: Strip embedded debug info from Release (disk saver).
+        shell: bash
+        run: |
+          # cmake_helpers sets MSVC_DEBUG_INFORMATION_FORMAT=Embedded (/Z7) for
+          # non-Debug configs, which bakes full debug info into every .obj and
+          # blows past the runner disk (>39 GB of Telegram .obj -> C1085 "no
+          # space"). We only ship a Release build with crash reports disabled,
+          # so drop the Embedded format: Release .obj shrink dramatically and
+          # the linker falls back to /DEBUG:NONE (see options_win.cmake).
+          VARS="$TBUILD/$REPO_NAME/cmake/variables.cmake"
+          sed -i 's/\$<\$<NOT:\$<CONFIG:Debug>>:Embedded>//' "$VARS"
+          echo "--- MSVC debug info format after patch ---"
+          grep -n "MSVC_DEBUG_INFORMATION_FORMAT" -A2 "$VARS"
+
       - name: Apply HBOLT patches (stage 2, if any).
         shell: bash
         run: |
