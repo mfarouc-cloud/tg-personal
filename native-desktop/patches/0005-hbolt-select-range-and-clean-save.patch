@@ -15,7 +15,7 @@ index 9180b254f..627c91724 100644
  				}),
  				&st::menuIconForward);
 +			_contextMenu->addAction(
-+				u"Clean Save \xF0\x9F\x97\x82"_q,
++				u"Clean Save"_q,
 +				crl::guard(this, [this] {
 +					hboltCleanSave();
 +				}),
