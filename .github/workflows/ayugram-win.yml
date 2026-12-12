@@ -164,6 +164,27 @@ jobs:
             -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' || true
           echo "After prune:"; df -h "$LIBS" | tail -1
 
+      - name: Enlarge pagefile (defense-in-depth vs C1060 out-of-heap).
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          # The heaviest Telegram TUs (rpl / flat_map / variant templates) can
+          # exceed the 16 GB runner's commit limit. Raising the pagefile MAXIMUM
+          # lets Windows grow backing store on demand (no reboot needed), so a
+          # compiler that spikes gets commit instead of C1060.
+          $ErrorActionPreference = 'Continue'
+          try {
+            $pf = Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue
+            if ($pf) {
+              foreach ($p in $pf) {
+                Set-CimInstance -InputObject $p -Property @{ InitialSize = 8192; MaximumSize = 32768 }
+              }
+            }
+            Get-CimInstance Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
+          } catch {
+            Write-Host "pagefile tweak skipped: $($_.Exception.Message)"
+          }
+
       - name: AyuGram build (Release).
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
@@ -174,10 +195,11 @@ jobs:
           -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
-          rem Cap concurrent cl.exe (CL_MPCount) so the big generated TUs
-          rem (qrc_emoji_*, PCH-heavy units) don't exhaust the 16 GB runner
-          rem RAM -> C3859/C1076. One project at a time, 2 compilers each.
-          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=2
+          rem Compile fully serially: the heaviest template TUs each need most of
+          rem the 16 GB runner RAM, so even 2 concurrent cl.exe -> C1060 (out of
+          rem heap). CL_MPCount=1 gives each compiler the whole machine. Slower
+          rem but reliable; the Libraries/ThirdParty caches keep total time sane.
+          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=1
 
       - name: Collect artifact.
         shell: bash
