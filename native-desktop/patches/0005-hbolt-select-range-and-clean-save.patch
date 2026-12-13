@@ -1,5 +1,5 @@
 diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
-index 9180b254f..627c91724 100644
+index 9180b254f..5251abbcf 100644
 --- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
 +++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
 @@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -39,11 +39,13 @@ index 9180b254f..627c91724 100644
  			if (selectionData.canDelete) {
  				if (_controller->isDownloads()) {
  					_contextMenu->addAction(
-@@ -2051,6 +2067,57 @@ void ListWidget::toggleItemSelection(not_null<HistoryItem*> item) {
+@@ -2051,6 +2067,62 @@ void ListWidget::toggleItemSelection(not_null<HistoryItem*> item) {
  	}
  }
  
 +void ListWidget::hboltSelectFrom(HistoryItem *from) {
++	// Don't let the normal forward cap limit a deliberate bulk selection.
++	_selectedLimit = 1000000000;
 +	auto started = (from == nullptr);
 +	auto changed = false;
 +	for (const auto &section : _sections) {
@@ -80,34 +82,36 @@ index 9180b254f..627c91724 100644
 +	// media without the original sender's name. Restricted media is routed
 +	// through AyuForward (re-upload) automatically by ApiWrap::forwardMessages,
 +	// which rebuilds albums (HBolt), retries downloads (zero-loss) and shows a
-+	// live progress / counter bar while it runs.
++	// live progress / counter bar. Uses the same navigation as the built-in
++	// Forward action (passing _controller, not parentController) to stay in the
++	// panel's own show stack — passing the wrong show crashes the box.
++	const auto callback = [weak = base::make_weak(this)] {
++		if (const auto strong = weak.get()) {
++			strong->clearSelected();
++		}
++	};
 +	setActionBoxWeak(Window::ShowForwardMessagesBox(
-+		_controller->parentController(),
++		_controller,
 +		Data::ForwardDraft{
 +			.ids = std::move(ids),
 +			.options = Data::ForwardOptions::NoSenderNames,
 +		},
-+		crl::guard(this, [weak = base::make_weak(this)] {
-+			if (const auto strong = weak.get()) {
-+				strong->clearSelected();
-+			}
-+		})));
++		std::move(callback)));
 +}
 +
  bool ListWidget::isItemUnderPressSelected() const {
  	return itemUnderPressSelection() != _selected.end();
  }
 diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.h b/Telegram/SourceFiles/info/media/info_media_list_widget.h
-index 8518f5ff2..3a603997f 100644
+index 8518f5ff2..bab2a885c 100644
 --- a/Telegram/SourceFiles/info/media/info_media_list_widget.h
 +++ b/Telegram/SourceFiles/info/media/info_media_list_widget.h
-@@ -291,6 +291,11 @@ private:
+@@ -291,6 +291,10 @@ private:
  		HistoryItem *item,
  		TextSelection selection);
  	void toggleItemSelection(not_null<HistoryItem*> item);
-+	// HBolt: select a whole range (or everything) in one go. If `from` is
-+	// null, selects every loaded item; otherwise selects `from` and every
-+	// item after it. Works across photos AND videos in the unified grid.
++	// HBolt: select a whole range (or everything) across photos AND videos.
++	// `from` null selects every loaded item; otherwise `from` and all after it.
 +	void hboltSelectFrom(HistoryItem *from);
 +	void hboltCleanSave();
  	[[nodiscard]] SelectedMap::iterator itemUnderPressSelection();
