@@ -1,0 +1,384 @@
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 66f7f8b57..b4fc6fbd5 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -225,6 +225,8 @@ set(ayugram_files
+         ayu/features/message_shot/message_shot_theme_state.h
+         ayu/features/forward/ayu_forward.cpp
+         ayu/features/forward/ayu_forward.h
++        ayu/features/forward/hbolt_bulk.cpp
++        ayu/features/forward/hbolt_bulk.h
+         ayu/features/forward/ayu_forward_rich.cpp
+         ayu/features/forward/ayu_forward_rich.h
+         ayu/features/forward/ayu_sync.cpp
+diff --git a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp
+new file mode 100644
+index 000000000..7deeefa8b
+--- /dev/null
++++ b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp
+@@ -0,0 +1,147 @@
++// HBolt Desktop - media bulk collect ("Collect from many chats to one").
++//
++// See hbolt_bulk.h. Original C++/Qt implementation for the HBolt media fork.
++#include "ayu/features/forward/hbolt_bulk.h"
++
++#include "apiwrap.h"
++#include "api/api_common.h"
++#include "core/application.h"
++#include "data/data_session.h"
++#include "data/data_types.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "settings.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QTextStream>
++#include <algorithm>
++#include <unordered_map>
++
++namespace HBoltBulk {
++namespace {
++
++struct Collection {
++	PeerId target = PeerId(0);
++	std::vector<FullMsgId> ids;
++	bool loaded = false;
++};
++
++// Keyed by Main::Session::uniqueId() so multiple accounts never mix.
++std::unordered_map<uint64, Collection> Collections;
++
++[[nodiscard]] QString FilePath(not_null<Main::Session*> session) {
++	const auto dir = cWorkingDir() + u"tdata/hbolt/"_q;
++	QDir().mkpath(dir);
++	return dir + u"collect_"_q + QString::number(session->uniqueId()) + u".txt"_q;
++}
++
++void save(not_null<Main::Session*> session, const Collection &data) {
++	auto file = QFile(FilePath(session));
++	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++		return;
++	}
++	auto stream = QTextStream(&file);
++	stream << QString::number(data.target.value) << '\n';
++	for (const auto &id : data.ids) {
++		stream << QString::number(id.peer.value)
++			<< ':' << QString::number(id.msg.bare) << '\n';
++	}
++}
++
++Collection &load(not_null<Main::Session*> session) {
++	auto &data = Collections[session->uniqueId()];
++	if (data.loaded) {
++		return data;
++	}
++	data.loaded = true;
++	auto file = QFile(FilePath(session));
++	if (!file.open(QIODevice::ReadOnly)) {
++		return data;
++	}
++	auto stream = QTextStream(&file);
++	auto first = true;
++	while (!stream.atEnd()) {
++		const auto line = stream.readLine().trimmed();
++		if (line.isEmpty()) {
++			continue;
++		}
++		if (first) {
++			first = false;
++			data.target = PeerId(line.toULongLong());
++			continue;
++		}
++		const auto parts = line.split(':');
++		if (parts.size() != 2) {
++			continue;
++		}
++		const auto peerRaw = parts[0].toULongLong();
++		const auto msgRaw = parts[1].toLongLong();
++		if (peerRaw && msgRaw) {
++			data.ids.emplace_back(PeerId(peerRaw), MsgId(msgRaw));
++		}
++	}
++	return data;
++}
++
++} // namespace
++
++void setTarget(not_null<Main::Session*> session, PeerId target) {
++	auto &data = load(session);
++	data.target = target;
++	save(session, data);
++}
++
++PeerId target(not_null<Main::Session*> session) {
++	return load(session).target;
++}
++
++void add(not_null<Main::Session*> session, const std::vector<FullMsgId> &ids) {
++	auto &data = load(session);
++	for (const auto &id : ids) {
++		if (!id) {
++			continue;
++		}
++		if (std::find(data.ids.begin(), data.ids.end(), id)
++				== data.ids.end()) {
++			data.ids.push_back(id);
++		}
++	}
++	save(session, data);
++}
++
++int count(not_null<Main::Session*> session) {
++	return int(load(session).ids.size());
++}
++
++void clear(not_null<Main::Session*> session) {
++	auto &data = load(session);
++	data.target = PeerId(0);
++	data.ids.clear();
++	QFile::remove(FilePath(session));
++}
++
++void flush(not_null<Main::Session*> session) {
++	auto &data = load(session);
++	if (!data.target.value || data.ids.empty()) {
++		return;
++	}
++	const auto history = session->data().history(data.target);
++	auto draft = Data::ForwardDraft{
++		.ids = data.ids,
++		.options = Data::ForwardOptions::NoSenderNames,
++	};
++	auto resolved = history->resolveForwardDraft(draft);
++	if (!resolved.items.empty()) {
++		auto action = Api::SendAction(history);
++		action.clearDraft = false;
++		action.generateLocal = false;
++		session->api().forwardMessages(
++			std::move(resolved),
++			action,
++			nullptr);
++	}
++	clear(session);
++}
++
++} // namespace HBoltBulk
+diff --git a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h
+new file mode 100644
+index 000000000..e29a9b415
+--- /dev/null
++++ b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h
+@@ -0,0 +1,40 @@
++// HBolt Desktop - media bulk collect ("Collect from many chats to one").
++//
++// Part of the HBolt media fork. This is an original C++/Qt implementation of
++// the HBolt mobile "Collect" / "Resume" behaviour, built on top of AyuForward
++// (albums of 10, zero-loss download retry, live progress, stoppable).
++#pragma once
++
++#include "base/basic_types.h"
++#include "data/data_msg_id.h"
++
++#include <vector>
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace HBoltBulk {
++
++// Choose the single destination that collected media is delivered to.
++void setTarget(not_null<Main::Session*> session, PeerId target);
++
++// The currently chosen collect destination (0 if none).
++[[nodiscard]] PeerId target(not_null<Main::Session*> session);
++
++// Append media (photo/video) FullMsgIds from the current chat to the pending
++// collection. Duplicates are ignored. The collection is persisted to disk so
++// it survives an app restart (Resume).
++void add(not_null<Main::Session*> session, const std::vector<FullMsgId> &ids);
++
++// How many items are waiting in the pending collection.
++[[nodiscard]] int count(not_null<Main::Session*> session);
++
++// Drop the pending collection and the chosen target (persisted).
++void clear(not_null<Main::Session*> session);
++
++// Deliver the whole pending collection to the chosen target in one clean
++// (NoSenderNames) forward, routed through AyuForward, then clear it.
++void flush(not_null<Main::Session*> session);
++
++} // namespace HBoltBulk
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index d5eba6ed9..037171a74 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -46,6 +46,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "window/window_peer_menu.h"
+ #include "ayu/features/forward/ayu_forward.h"
++#include "ayu/features/forward/hbolt_bulk.h"
++#include "data/data_thread.h"
++#include "data/data_peer.h"
+ #include "lang/lang_numbers_animation.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+@@ -1668,6 +1671,36 @@ void ListWidget::showContextMenu(
+ 				u"Clean Save all media (first to last)"_q,
+ 				crl::guard(this, [this] { hboltCleanSaveAll(); }),
+ 				&st::menuIconForward);
++			// HBolt Collect: gather media from many chats into ONE chat.
++			{
++				const auto collectSession = &_controller->session();
++				const auto hasTarget
++					= (HBoltBulk::target(collectSession).value != 0);
++				const auto pending = HBoltBulk::count(collectSession);
++				if (!hasTarget) {
++					_contextMenu->addAction(
++						u"Collect: choose target chat..."_q,
++						crl::guard(this, [this] {
++							hboltCollectChooseTarget();
++						}),
++						&st::menuIconForward);
++				} else {
++					_contextMenu->addAction(
++						u"Collect: add this chat's media"_q,
++						crl::guard(this, [this] { hboltCollectAddAll(); }),
++						&st::menuIconForward);
++					if (pending > 0) {
++						_contextMenu->addAction(
++							u"Send collection (%1 items)"_q.arg(pending),
++							crl::guard(this, [this] { hboltCollectSend(); }),
++							&st::menuIconForward);
++					}
++					_contextMenu->addAction(
++						u"Collect: clear / change target"_q,
++						crl::guard(this, [this] { hboltCollectReset(); }),
++						&st::menuIconCancel);
++				}
++			}
+ 			if (AyuForward::anyForwarding()) {
+ 				_contextMenu->addAction(
+ 					u"Stop Clean Save"_q,
+@@ -2137,14 +2170,14 @@ void ListWidget::hboltCleanSave() {
+ 		std::move(callback)));
+ }
+ 
+-void ListWidget::hboltCleanSaveAll() {
+-	// Load the WHOLE media history (photos AND videos), then Clean Save every
+-	// item at once. Guard peer() first: mediaSource() requires a non-null peer
+-	// and would otherwise abort.
+-	if (!_controller->peer()) {
++void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
++	// Load the WHOLE media history (photos AND videos) for the current chat and
++	// hand every id to `done`. Guard peer() first: mediaSource() requires a
++	// non-null peer and would otherwise abort.
++	if (!_controller->peer() || !done) {
+ 		return;
+ 	}
+-	const auto done = std::make_shared<bool>(false);
++	const auto fired = std::make_shared<bool>(false);
+ 	constexpr auto kHboltLoadAll = 1000000;
+ 	_hboltLoadAllLifetime.destroy();
+ 	_controller->mediaSource(
+@@ -2152,19 +2185,25 @@ void ListWidget::hboltCleanSaveAll() {
+ 		kHboltLoadAll,
+ 		kHboltLoadAll
+ 	) | rpl::on_next([=](SparseIdsMergedSlice &&slice) {
+-		if (*done) {
++		if (*fired) {
+ 			return;
+ 		}
+ 		const auto full = slice.fullCount();
+ 		if (!full || slice.size() < *full) {
+ 			return; // keep waiting until the entire history has loaded
+ 		}
+-		*done = true;
++		*fired = true;
+ 		auto ids = MessageIdsList();
+ 		ids.reserve(slice.size());
+ 		for (auto i = 0; i != slice.size(); ++i) {
+ 			ids.push_back(slice[i]);
+ 		}
++		done(std::move(ids));
++	}, _hboltLoadAllLifetime);
++}
++
++void ListWidget::hboltCleanSaveAll() {
++	hboltLoadAllMedia(crl::guard(this, [this](MessageIdsList &&ids) {
+ 		if (ids.empty()) {
+ 			return;
+ 		}
+@@ -2180,7 +2219,50 @@ void ListWidget::hboltCleanSaveAll() {
+ 				.options = Data::ForwardOptions::NoSenderNames,
+ 			},
+ 			crl::guard(this, callback)));
+-	}, _hboltLoadAllLifetime);
++	}));
++}
++
++void ListWidget::hboltCollectChooseTarget() {
++	const auto session = &_controller->session();
++	const auto weak = base::make_weak(this);
++	Window::ShowChooseRecipientBox(
++		_controller,
++		[=](not_null<Data::Thread*> thread) {
++			HBoltBulk::setTarget(session, thread->peer()->id);
++			if (const auto strong = weak.get()) {
++				strong->hboltCollectAddAll();
++			}
++			return true;
++		},
++		rpl::single(u"Collect media to..."_q));
++}
++
++void ListWidget::hboltCollectAddAll() {
++	const auto session = &_controller->session();
++	const auto weak = base::make_weak(this);
++	hboltLoadAllMedia(crl::guard(this, [=](MessageIdsList &&ids) {
++		const auto added = int(ids.size());
++		HBoltBulk::add(session, ids);
++		if (const auto strong = weak.get()) {
++			strong->_controller->showToast(
++				u"Collected %1 media (%2 in collection)"_q
++					.arg(added)
++					.arg(HBoltBulk::count(session)));
++		}
++	}));
++}
++
++void ListWidget::hboltCollectSend() {
++	const auto session = &_controller->session();
++	const auto total = HBoltBulk::count(session);
++	HBoltBulk::flush(session);
++	_controller->showToast(
++		u"Sending %1 collected media to the target..."_q.arg(total));
++}
++
++void ListWidget::hboltCollectReset() {
++	HBoltBulk::clear(&_controller->session());
++	_controller->showToast(u"Collection cleared."_q);
+ }
+ 
+ bool ListWidget::isItemUnderPressSelected() const {
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.h b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+index ade94ddd4..873955ab7 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.h
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+@@ -298,6 +298,15 @@ private:
+ 	// HBolt: load the ENTIRE media history (photos + videos) and Clean Save
+ 	// every item at once — first to last, zero loss, as albums.
+ 	void hboltCleanSaveAll();
++	// HBolt: load the ENTIRE media history and hand the ids to `done`.
++	void hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done);
++	// HBolt Collect ("many chats -> one"): pick one destination, then add the
++	// media of any number of chats into a persisted collection and send it all
++	// at once. The collection survives an app restart (Resume).
++	void hboltCollectChooseTarget();
++	void hboltCollectAddAll();
++	void hboltCollectSend();
++	void hboltCollectReset();
+ 	rpl::lifetime _hboltLoadAllLifetime;
+ 	[[nodiscard]] SelectedMap::iterator itemUnderPressSelection();
+ 	[[nodiscard]] auto itemUnderPressSelection() const

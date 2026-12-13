@@ -109,6 +109,7 @@ jobs:
           VER="Telegram/SourceFiles/core/version.h"
           LISTW="Telegram/SourceFiles/info/media/info_media_list_widget.cpp"
           for f in "$FWD" "$GRID" "$VER" "$LISTW" \
+                   "Telegram/SourceFiles/ayu/features/forward/ayu_forward.h" \
                    "Telegram/SourceFiles/core/launcher.cpp" \
                    "Telegram/SourceFiles/info/media/info_media_list_widget.h" \
                    "Telegram/CMakeLists.txt"; do
@@ -131,7 +132,13 @@ jobs:
           grep -q 'hboltCleanSave'           "$LISTW" || { echo "::error::clean-save marker missing"; exit 1; }
           grep -q 'hboltCleanSaveAll'        "$LISTW" || { echo "::error::clean-save-all marker missing"; exit 1; }
           grep -q 'hboltSelectFrom'          "$LISTW" || { echo "::error::select-range marker missing"; exit 1; }
-          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save(+all) + select-range"
+          grep -q 'cancelAllForwards'        "$FWD"   || { echo "::error::stop marker missing (ayu_forward.cpp)"; exit 1; }
+          grep -q 'Stop Clean Save'          "$LISTW" || { echo "::error::stop-menu marker missing"; exit 1; }
+          BULK="Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp"
+          test -f "$BULK"                             || { echo "::error::collect module hbolt_bulk.cpp missing"; exit 1; }
+          grep -q 'hbolt_bulk.cpp'           "Telegram/CMakeLists.txt" || { echo "::error::collect module not in CMakeLists"; exit 1; }
+          grep -q 'hboltCollect'             "$LISTW" || { echo "::error::collect menu marker missing"; exit 1; }
+          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save(+all) + select-range + stop + collect/resume"
 
       - name: First set up.
         shell: bash

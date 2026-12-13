@@ -17,13 +17,24 @@ apply or if its marker is missing.
 | 0004 | `rebrand` | App name, data folder and executable become **HBolt** (no upstream fork name in the UI or the exe). |
 | 0005 | `select-range-and-clean-save` | Media grid gains **Select from here to the last** and **Select all media** (both span photos+videos), plus **Clean Save**: send the selection to any chat/channel/group (or Saved Messages) without the sender's name. Restricted media is re-uploaded automatically, rebuilt into albums (0001), retried (0002), with the live progress/counter bar. |
 | 0006 | `clean-save-all` | One click **Clean Save all media (first to last)**: loads the WHOLE media history (photos+videos) via the shared-media viewer, then Clean Saves every item at once — choose destination, no sender name, albums, zero loss, progress bar. |
+| 0007 | `stop-clean-save` | **Stop Clean Save**: cancels every running Clean Save / forward in the session (`cancelAllForwards`). The menu item appears only while something is actually forwarding (`anyForwarding`). |
+| 0008 | `collect-resume` | **Collect from many chats into one** + **Resume**. New module `hbolt_bulk.cpp`: pick one target chat once, then on each source chat choose *Collect: add this chat's media* — ids are accumulated into one persisted collection (survives an app restart = resume), then *Send collection (N items)* delivers them all to the target in a single clean forward (albums, zero loss, progress, stoppable). *Clear / change target* resets it. |
 
 ## Media-only scope
 
 Non-media features of the upstream fork are intentionally left unused. We only
 build on the parts of its structure needed for the media workflow above.
 
-## Still to come (next build)
+## How Collect / Resume works (0008)
 
-- Collect media from **many** chats into one chat.
-- Clean Save **resume / stop** controls surfaced as explicit buttons.
+The collection is stored at `tdata/hbolt/collect_<account>.txt` (target peer id
+on line 1, then `peer:msg` per item). It is written on every *add* and on
+*clear*, and read back on first use — so a half-built collection is still there
+after you close and reopen HBolt. *Send collection* forwards the whole list to
+the chosen target in one pass through the zero-loss album engine, then clears
+the file.
+
+> Note: in-flight transfer state (which of the N items already uploaded) is not
+> persisted mid-send; *Resume* restores the pending **collection**, not a forward
+> that was interrupted halfway. Use **Stop Clean Save** to cancel, then *Send
+> collection* again to retry the remainder.

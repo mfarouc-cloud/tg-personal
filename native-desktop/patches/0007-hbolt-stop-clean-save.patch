@@ -1,0 +1,80 @@
+diff --git a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+index c5a933a1b..e80a0d19e 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
++++ b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+@@ -52,6 +52,33 @@ void cancelForward(const PeerId &id, const Main::Session &session) {
+ 	}
+ }
+ 
++bool anyForwarding() {
++	for (const auto &[id, state] : forwardStates) {
++		if (id.value
++			&& state
++			&& state->state != ForwardState::State::Finished
++			&& !state->stopRequested) {
++			return true;
++		}
++	}
++	return false;
++}
++
++int cancelAllForwards(const Main::Session &session) {
++	auto stopped = 0;
++	for (const auto &[id, state] : forwardStates) {
++		if (id.value
++			&& state
++			&& state->state != ForwardState::State::Finished
++			&& !state->stopRequested) {
++			state->stopRequested = true;
++			state->updateBottomBar(session, &id, ForwardState::State::Finished);
++			++stopped;
++		}
++	}
++	return stopped;
++}
++
+ std::pair<QString, QString> stateName(const PeerId &id) {
+ 	const auto fwState = forwardStates.find(id);
+ 
+diff --git a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.h b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.h
+index b1f974c75..231489952 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.h
++++ b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.h
+@@ -14,6 +14,10 @@
+ namespace AyuForward {
+ bool isForwarding(const PeerId &id);
+ void cancelForward(const PeerId &id, const Main::Session &session);
++// HBolt Stop: cancel every running forward/Clean Save in this session.
++// Returns how many were actively running when stopped.
++int cancelAllForwards(const Main::Session &session);
++bool anyForwarding();
+ std::pair<QString, QString> stateName(const PeerId &id);
+ 
+ class ForwardState
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index 0a3f6dcdf..d5eba6ed9 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/stories/media_stories_stealth.h"
+ #include "window/window_session_controller.h"
+ #include "window/window_peer_menu.h"
++#include "ayu/features/forward/ayu_forward.h"
+ #include "lang/lang_numbers_animation.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+@@ -1667,6 +1668,14 @@ void ListWidget::showContextMenu(
+ 				u"Clean Save all media (first to last)"_q,
+ 				crl::guard(this, [this] { hboltCleanSaveAll(); }),
+ 				&st::menuIconForward);
++			if (AyuForward::anyForwarding()) {
++				_contextMenu->addAction(
++					u"Stop Clean Save"_q,
++					crl::guard(this, [this] {
++						AyuForward::cancelAllForwards(_controller->session());
++					}),
++					&st::menuIconCancel);
++			}
+ 			if (selectionData.canDelete) {
+ 				if (_controller->isDownloads()) {
+ 					_contextMenu->addAction(
