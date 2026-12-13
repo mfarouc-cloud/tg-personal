@@ -1,0 +1,280 @@
+diff --git a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+index e80a0d19e..ffdd4fe96 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
++++ b/Telegram/SourceFiles/ayu/features/forward/ayu_forward.cpp
+@@ -27,36 +27,69 @@
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/text/text_utilities.h"
+ 
++#include <mutex>
++
+ namespace AyuForward {
+ 
+ std::unordered_map<PeerId, std::shared_ptr<ForwardState>> forwardStates;
+ 
++// HBolt crash fix: `forwardStates` is written from the crl::async forward
++// worker thread while the main thread reads it (bottom progress bar polling
++// isForwarding/stateName, context menus calling anyForwarding). Concurrent
++// access to std::unordered_map (a worker insert/rehash racing a main-thread
++// lookup or iteration) is undefined behaviour and shows up as a native access
++// violation exactly when a forward starts. Serialize every access with this
++// mutex. Only the short map operations are guarded — never the long download/
++// send work — so there is no contention and no deadlock.
++std::mutex forwardStatesMutex;
++
++// Snapshot the state pointer for a peer under the lock (nullptr if none).
++[[nodiscard]] std::shared_ptr<ForwardState> findState(const PeerId &id) {
++	std::lock_guard lock(forwardStatesMutex);
++	const auto it = forwardStates.find(id);
++	return (it != forwardStates.end()) ? it->second : nullptr;
++}
++
++void setState(const PeerId &id, std::shared_ptr<ForwardState> state) {
++	std::lock_guard lock(forwardStatesMutex);
++	forwardStates[id] = std::move(state);
++}
++
+ bool isForwarding(const PeerId &id) {
+-	const auto fwState = forwardStates.find(id);
+-	if (id.value && fwState != forwardStates.end()) {
+-		const auto &state = *fwState->second;
+-
+-		return state.state != ForwardState::State::Finished
+-			&& state.currentChunk < state.totalChunks
+-			&& !state.stopRequested
+-			&& ((state.totalChunks && state.totalMessages) || state.state == ForwardState::State::Downloading);
++	if (!id.value) {
++		return false;
+ 	}
+-	return false;
++	const auto state = findState(id);
++	if (!state) {
++		return false;
++	}
++	const auto &s = *state;
++	return s.state != ForwardState::State::Finished
++		&& s.currentChunk < s.totalChunks
++		&& !s.stopRequested
++		&& ((s.totalChunks && s.totalMessages) || s.state == ForwardState::State::Downloading);
+ }
+ 
+ void cancelForward(const PeerId &id, const Main::Session &session) {
+-	const auto fwState = forwardStates.find(id);
+-	if (fwState != forwardStates.end()) {
+-		fwState->second->stopRequested = true;
+-		fwState->second->updateBottomBar(session, &id, ForwardState::State::Finished);
++	const auto state = findState(id);
++	if (state) {
++		state->stopRequested = true;
++		state->updateBottomBar(session, &id, ForwardState::State::Finished);
+ 	}
+ }
+ 
+ bool anyForwarding() {
+-	for (const auto &[id, state] : forwardStates) {
+-		if (id.value
+-			&& state
+-			&& state->state != ForwardState::State::Finished
++	auto snapshot = std::vector<std::shared_ptr<ForwardState>>();
++	{
++		std::lock_guard lock(forwardStatesMutex);
++		for (const auto &[id, state] : forwardStates) {
++			if (id.value && state) {
++				snapshot.push_back(state);
++			}
++		}
++	}
++	for (const auto &state : snapshot) {
++		if (state->state != ForwardState::State::Finished
+ 			&& !state->stopRequested) {
+ 			return true;
+ 		}
+@@ -65,11 +98,18 @@ bool anyForwarding() {
+ }
+ 
+ int cancelAllForwards(const Main::Session &session) {
++	auto snapshot = std::vector<std::pair<PeerId, std::shared_ptr<ForwardState>>>();
++	{
++		std::lock_guard lock(forwardStatesMutex);
++		for (const auto &[id, state] : forwardStates) {
++			if (id.value && state) {
++				snapshot.emplace_back(id, state);
++			}
++		}
++	}
+ 	auto stopped = 0;
+-	for (const auto &[id, state] : forwardStates) {
+-		if (id.value
+-			&& state
+-			&& state->state != ForwardState::State::Finished
++	for (auto &[id, state] : snapshot) {
++		if (state->state != ForwardState::State::Finished
+ 			&& !state->stopRequested) {
+ 			state->stopRequested = true;
+ 			state->updateBottomBar(session, &id, ForwardState::State::Finished);
+@@ -80,15 +120,11 @@ int cancelAllForwards(const Main::Session &session) {
+ }
+ 
+ std::pair<QString, QString> stateName(const PeerId &id) {
+-	const auto fwState = forwardStates.find(id);
+-
+-
+-	if (fwState == forwardStates.end()) {
++	const auto state = findState(id);
++	if (!state) {
+ 		return std::make_pair(QString(), QString());
+ 	}
+ 
+-	const auto state = fwState->second;
+-
+ 	QString messagesString = tr::ayu_AyuForwardStatusSentCount(tr::now,
+ 															   lt_count1,
+ 															   QString::number(state->sentMessages),
+@@ -328,7 +364,7 @@ void intelligentForward(
+ 	chunks.push_back(currentChunk);
+ 
+ 	auto state = std::make_shared<ForwardState>(chunks.size());
+-	forwardStates[peer->id] = state;
++	setState(peer->id, state);
+ 
+ 
+ 	for (const auto &chunk : chunks) {
+@@ -370,12 +406,18 @@ void forwardMessages(
+ 	std::shared_ptr<ForwardState> state;
+ 
+ 	if (forwardState) {
+-		state = std::make_shared<ForwardState>(*forwardStates[peer->id]);
++		// Copy the chunk-aware state set up by intelligentForward. Guard the
++		// lookup: operator[] on a missing key would default-construct a null
++		// shared_ptr and dereferencing it is a crash.
++		const auto existing = findState(peer->id);
++		state = existing
++			? std::make_shared<ForwardState>(*existing)
++			: std::make_shared<ForwardState>(1);
+ 	} else {
+ 		state = std::make_shared<ForwardState>(1);
+ 	}
+ 
+-	forwardStates[peer->id] = state;
++	setState(peer->id, state);
+ 
+ 	std::unordered_map<uint64, uint64> groupIds;
+ 
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index 037171a74..53ea639b3 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -47,6 +47,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_peer_menu.h"
+ #include "ayu/features/forward/ayu_forward.h"
+ #include "ayu/features/forward/hbolt_bulk.h"
++#include "apiwrap.h"
++#include "api/api_common.h"
+ #include "data/data_thread.h"
+ #include "data/data_peer.h"
+ #include "lang/lang_numbers_animation.h"
+@@ -2144,30 +2146,48 @@ void ListWidget::hboltSelectFrom(HistoryItem *from) {
+ 	}
+ }
+ 
+-void ListWidget::hboltCleanSave() {
+-	auto ids = collectSelectedIds();
++void ListWidget::hboltForwardDirect(MessageIdsList ids) {
++	// Clean Save without the native forward box: pick ONE destination, then send
++	// every id straight through ApiWrap::forwardMessages. The native box caps a
++	// forward at 100 messages and needs manual grid selection; going direct lets
++	// the zero-loss album engine (AyuForward) chunk thousands into albums of 10
++	// by itself. Restricted media is re-uploaded automatically.
+ 	if (ids.empty()) {
+ 		return;
+ 	}
+-	// Clean Save: pick any chat/channel/group (or Saved Messages) and send the
+-	// media without the original sender's name. Restricted media is routed
+-	// through AyuForward (re-upload) automatically by ApiWrap::forwardMessages,
+-	// which rebuilds albums (HBolt), retries downloads (zero-loss) and shows a
+-	// live progress / counter bar. Uses the same navigation as the built-in
+-	// Forward action (passing _controller, not parentController) to stay in the
+-	// panel's own show stack — passing the wrong show crashes the box.
+-	const auto callback = [weak = base::make_weak(this)] {
+-		if (const auto strong = weak.get()) {
+-			strong->clearSelected();
+-		}
+-	};
+-	setActionBoxWeak(Window::ShowForwardMessagesBox(
++	const auto session = &_controller->session();
++	const auto shared = std::make_shared<MessageIdsList>(std::move(ids));
++	const auto weak = base::make_weak(this);
++	Window::ShowChooseRecipientBox(
+ 		_controller,
+-		Data::ForwardDraft{
+-			.ids = std::move(ids),
+-			.options = Data::ForwardOptions::NoSenderNames,
++		[=](not_null<Data::Thread*> thread) {
++			const auto history = session->data().history(thread->peer()->id);
++			auto draft = Data::ForwardDraft{
++				.ids = *shared,
++				.options = Data::ForwardOptions::NoSenderNames,
++			};
++			auto resolved = history->resolveForwardDraft(draft);
++			if (!resolved.items.empty()) {
++				auto action = Api::SendAction(history);
++				action.clearDraft = false;
++				action.generateLocal = false;
++				session->api().forwardMessages(
++					std::move(resolved),
++					action,
++					nullptr);
++			}
++			if (const auto strong = weak.get()) {
++				strong->clearSelected();
++				strong->_controller->showToast(
++					u"Clean Save started (%1 items)"_q.arg(shared->size()));
++			}
++			return true;
+ 		},
+-		std::move(callback)));
++		rpl::single(u"Clean Save to..."_q));
++}
++
++void ListWidget::hboltCleanSave() {
++	hboltForwardDirect(collectSelectedIds());
+ }
+ 
+ void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
+@@ -2204,21 +2224,7 @@ void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
+ 
+ void ListWidget::hboltCleanSaveAll() {
+ 	hboltLoadAllMedia(crl::guard(this, [this](MessageIdsList &&ids) {
+-		if (ids.empty()) {
+-			return;
+-		}
+-		const auto callback = [weak = base::make_weak(this)] {
+-			if (const auto strong = weak.get()) {
+-				strong->clearSelected();
+-			}
+-		};
+-		setActionBoxWeak(Window::ShowForwardMessagesBox(
+-			_controller,
+-			Data::ForwardDraft{
+-				.ids = std::move(ids),
+-				.options = Data::ForwardOptions::NoSenderNames,
+-			},
+-			crl::guard(this, callback)));
++		hboltForwardDirect(std::move(ids));
+ 	}));
+ }
+ 
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.h b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+index 873955ab7..2e24990ae 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.h
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.h
+@@ -300,6 +300,9 @@ private:
+ 	void hboltCleanSaveAll();
+ 	// HBolt: load the ENTIRE media history and hand the ids to `done`.
+ 	void hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done);
++	// HBolt: pick one destination and forward `ids` straight through the
++	// zero-loss album engine — no native forward box, so no 100-message cap.
++	void hboltForwardDirect(MessageIdsList ids);
+ 	// HBolt Collect ("many chats -> one"): pick one destination, then add the
+ 	// media of any number of chats into a persisted collection and send it all
+ 	// at once. The collection survives an app restart (Resume).

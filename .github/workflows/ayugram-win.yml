@@ -138,7 +138,9 @@ jobs:
           test -f "$BULK"                             || { echo "::error::collect module hbolt_bulk.cpp missing"; exit 1; }
           grep -q 'hbolt_bulk.cpp'           "Telegram/CMakeLists.txt" || { echo "::error::collect module not in CMakeLists"; exit 1; }
           grep -q 'hboltCollect'             "$LISTW" || { echo "::error::collect menu marker missing"; exit 1; }
-          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save(+all) + select-range + stop + collect/resume"
+          grep -q 'forwardStatesMutex'       "$FWD"   || { echo "::error::crash-fix mutex marker missing"; exit 1; }
+          grep -q 'hboltForwardDirect'       "$LISTW" || { echo "::error::direct-forward marker missing"; exit 1; }
+          echo "HBolt features verified present: albums + zero-loss + unified-grid + rebrand + clean-save(+all) + select-range + stop + collect/resume + crash-fix(mutex) + direct-forward"
 
       - name: First set up.
         shell: bash
