@@ -160,20 +160,78 @@ index e80a0d19e..ffdd4fe96 100644
  
  	std::unordered_map<uint64, uint64> groupIds;
  
+diff --git a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp
+index 7deeefa8b..05381d1be 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp
++++ b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.cpp
+@@ -121,14 +121,22 @@ void clear(not_null<Main::Session*> session) {
+ 	QFile::remove(FilePath(session));
+ }
+ 
+-void flush(not_null<Main::Session*> session) {
+-	auto &data = load(session);
+-	if (!data.target.value || data.ids.empty()) {
++void forwardTo(
++		not_null<Main::Session*> session,
++		PeerId target,
++		const std::vector<FullMsgId> &ids) {
++	// Shared Clean Save / Collect delivery. Kept in this small translation
++	// unit on purpose: it pulls in the very heavy apiwrap.h / api_common.h /
++	// history.h headers, and doing that from the giant info_media_list_widget
++	// TU pushed the serial MSVC compile past the runner's memory limit
++	// (build failed with "Out of memory"). info_media_list_widget now only
++	// calls this function, so those headers stay out of that TU.
++	if (!target.value || ids.empty()) {
+ 		return;
+ 	}
+-	const auto history = session->data().history(data.target);
++	const auto history = session->data().history(target);
+ 	auto draft = Data::ForwardDraft{
+-		.ids = data.ids,
++		.ids = ids,
+ 		.options = Data::ForwardOptions::NoSenderNames,
+ 	};
+ 	auto resolved = history->resolveForwardDraft(draft);
+@@ -141,6 +149,14 @@ void flush(not_null<Main::Session*> session) {
+ 			action,
+ 			nullptr);
+ 	}
++}
++
++void flush(not_null<Main::Session*> session) {
++	auto &data = load(session);
++	if (!data.target.value || data.ids.empty()) {
++		return;
++	}
++	forwardTo(session, data.target, data.ids);
+ 	clear(session);
+ }
+ 
+diff --git a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h
+index e29a9b415..349007fab 100644
+--- a/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h
++++ b/Telegram/SourceFiles/ayu/features/forward/hbolt_bulk.h
+@@ -37,4 +37,15 @@ void clear(not_null<Main::Session*> session);
+ // (NoSenderNames) forward, routed through AyuForward, then clear it.
+ void flush(not_null<Main::Session*> session);
+ 
++// Forward `ids` straight to `target` in one clean (NoSenderNames) forward,
++// routed through AyuForward (albums of 10, zero-loss, live progress). Does
++// NOT touch the persisted collection. Used by Clean Save direct-forward so
++// the heavy apiwrap.h/api_common.h/history.h includes stay in this small TU
++// instead of the giant info_media_list_widget TU (which ran the MSVC compile
++// out of memory on the runner).
++void forwardTo(
++	not_null<Main::Session*> session,
++	PeerId target,
++	const std::vector<FullMsgId> &ids);
++
+ } // namespace HBoltBulk
 diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
-index 037171a74..53ea639b3 100644
+index 037171a74..c120cc94a 100644
 --- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
 +++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
-@@ -47,6 +47,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
- #include "window/window_peer_menu.h"
- #include "ayu/features/forward/ayu_forward.h"
- #include "ayu/features/forward/hbolt_bulk.h"
-+#include "apiwrap.h"
-+#include "api/api_common.h"
- #include "data/data_thread.h"
- #include "data/data_peer.h"
- #include "lang/lang_numbers_animation.h"
-@@ -2144,30 +2146,48 @@ void ListWidget::hboltSelectFrom(HistoryItem *from) {
+@@ -2144,30 +2144,38 @@ void ListWidget::hboltSelectFrom(HistoryItem *from) {
  	}
  }
  
@@ -210,21 +268,11 @@ index 037171a74..53ea639b3 100644
 -			.ids = std::move(ids),
 -			.options = Data::ForwardOptions::NoSenderNames,
 +		[=](not_null<Data::Thread*> thread) {
-+			const auto history = session->data().history(thread->peer()->id);
-+			auto draft = Data::ForwardDraft{
-+				.ids = *shared,
-+				.options = Data::ForwardOptions::NoSenderNames,
-+			};
-+			auto resolved = history->resolveForwardDraft(draft);
-+			if (!resolved.items.empty()) {
-+				auto action = Api::SendAction(history);
-+				action.clearDraft = false;
-+				action.generateLocal = false;
-+				session->api().forwardMessages(
-+					std::move(resolved),
-+					action,
-+					nullptr);
-+			}
++			// The heavy apiwrap.h/api_common.h/history.h machinery lives in the
++			// small hbolt_bulk TU (see HBoltBulk::forwardTo) so this giant TU
++			// stays light enough for the serial MSVC compile not to run the
++			// runner out of memory.
++			HBoltBulk::forwardTo(session, thread->peer()->id, *shared);
 +			if (const auto strong = weak.get()) {
 +				strong->clearSelected();
 +				strong->_controller->showToast(
@@ -241,7 +289,7 @@ index 037171a74..53ea639b3 100644
  }
  
  void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
-@@ -2204,21 +2224,7 @@ void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
+@@ -2204,21 +2212,7 @@ void ListWidget::hboltLoadAllMedia(Fn<void(MessageIdsList&&)> done) {
  
  void ListWidget::hboltCleanSaveAll() {
  	hboltLoadAllMedia(crl::guard(this, [this](MessageIdsList &&ids) {
