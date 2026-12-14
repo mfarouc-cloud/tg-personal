@@ -219,72 +219,31 @@ jobs:
           echo "After prune:"; df -h "$LIBS" | tail -1
 
       - name: Enlarge pagefile (fix runner OOM without starving build disk).
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          # MEASURED on this runner (see the diag workflow):
-          #   RAM = 8 GB (NOT 16), default pagefile ~1.9 GB on C:
-          #   C: 27.7 GB free (holds the Release .obj -- tight)
-          #   D: 109.9 GB free (nearly empty, huge)
-          # 8 GB RAM + a tiny pagefile cannot link the full static Telegram.exe,
-          # so the job died with "Out of memory" / "lost communication". An
-          # earlier try forced a big pagefile onto C: and the growing file ate
-          # C:, giving C1085 "No space left on device" on a late .obj; a later
-          # try put it on D: but a stray 16 GB cap left only 8+16=24 GB commit,
-          # still too little for the link.
-          #
-          # Fix: a LARGE pagefile on the roomy D: disk (never C:), and remove the
-          # small C: pagefile so C: stays entirely for build output. D: has 110 GB
-          # free, so 8 GB RAM + up to 64 GB pagefile = ~72 GB commit, far above
-          # what the link needs.
-          $ErrorActionPreference = 'Continue'
-          try {
-            $cs = Get-WmiObject -Class Win32_ComputerSystem -EnableAllPrivileges
-            if ($cs.AutomaticManagedPagefile) {
-              $cs.AutomaticManagedPagefile = $false
-              [void]$cs.Put()
-              Write-Host "AutomaticManagedPagefile disabled."
-            }
-            # Remove the small default C: pagefile: C: is only ~28 GB free and is
-            # where the build writes its .obj, so nothing paging belongs there.
-            $cpf = Get-WmiObject -Class Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
-            if ($cpf) { $cpf.Delete(); Write-Host "Removed C:\pagefile.sys." }
+        # MEASURED on this runner: RAM = 8 GB, C: ~28 GB free (build .obj go
+        # here -- keep it clear), D: ~110 GB free (nearly empty). 8 GB RAM +
+        # tiny pagefile cannot link the full static Telegram.exe -> the job
+        # dies with "Out of memory" / "lost communication". Hand-rolled WMI
+        # tweaks are unreliable (may need a reboot to activate), so use the
+        # battle-tested action that large C++ builds rely on. Put the big
+        # pagefile on the roomy D: disk, never C:.
+        uses: al-cheb/configure-pagefile-action@v1.4
+        with:
+          minimum-size: 16GB
+          maximum-size: 64GB
+          disk-root: "D:"
 
-            # Pick the non-C: fixed disk with the most free space (fall back to C:).
-            $disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
-            foreach ($d in $disks) {
-              Write-Host ("drive {0} free={1}GB size={2}GB" -f `
-                $d.DeviceID, [int]($d.FreeSpace/1GB), [int]($d.Size/1GB))
-            }
-            $target = $disks | Where-Object { $_.DeviceID -ne 'C:' } |
-              Sort-Object FreeSpace -Descending | Select-Object -First 1
-            if (-not $target) { $target = $disks | Where-Object { $_.DeviceID -eq 'C:' } }
-            $drive = $target.DeviceID                       # e.g. 'D:'
-            $freeMB = [int]($target.FreeSpace / 1MB)
-            # Big pagefile: cap at 64 GB, but leave 10 GB headroom on the disk.
-            $maxMB = [math]::Min(65536, $freeMB - 10240)
-            if ($maxMB -lt 8192) { $maxMB = 8192 }          # useful floor
-            # Pre-reserve a solid initial size so the link does not wait on growth.
-            $initMB = [math]::Min(16384, [int]($maxMB / 2))
-            $path = "$drive\pagefile.sys"                   # e.g. 'D:\pagefile.sys'
-            # WQL needs backslashes doubled: Name='D:\\pagefile.sys'
-            $filter = "Name='" + $path.Replace('\','\\') + "'"
-            $existing = Get-WmiObject -Class Win32_PageFileSetting -Filter $filter
-            if ($existing) {
-              $existing.InitialSize = $initMB
-              $existing.MaximumSize = $maxMB
-              [void]$existing.Put()
-              Write-Host "Resized $path to $initMB/$maxMB MB."
-            } else {
-              [void](Set-WmiInstance -Class Win32_PageFileSetting -Arguments @{
-                Name = $path; InitialSize = $initMB; MaximumSize = $maxMB })
-              Write-Host "Created $path at $initMB/$maxMB MB."
-            }
-            Get-WmiObject Win32_PageFileSetting |
-              Format-List Name,InitialSize,MaximumSize
-          } catch {
-            Write-Host "pagefile tweak skipped: $($_.Exception.Message)"
-          }
+      - name: Confirm pagefile + disk + RAM before build.
+        shell: pwsh
+        run: |
+          Write-Host "=== pagefile ==="
+          Get-WmiObject Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
+          Get-WmiObject Win32_PageFileUsage | Format-List Name,AllocatedBaseSize
+          Write-Host "=== disks ==="
+          Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" |
+            ForEach-Object { "{0} free={1}GB size={2}GB" -f $_.DeviceID,[int]($_.FreeSpace/1GB),[int]($_.Size/1GB) }
+          Write-Host "=== RAM ==="
+          $os = Get-CimInstance Win32_OperatingSystem
+          "TotalVisible={0}GB Free={1}GB" -f [int]($os.TotalVisibleMemorySize/1MB),[int]($os.FreePhysicalMemory/1MB)
 
       - name: HBolt build (Release).
         run: |
@@ -297,10 +256,41 @@ jobs:
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
           rem Compile fully serially: the heaviest template TUs each need most of
-          rem the 16 GB runner RAM, so even 2 concurrent cl.exe -> C1060 (out of
-          rem heap). CL_MPCount=1 gives each compiler the whole machine. Slower
-          rem but reliable; the Libraries/ThirdParty caches keep total time sane.
-          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=1
+          rem the runner RAM, so even 2 concurrent cl.exe -> C1060 (out of heap).
+          rem CL_MPCount=1 gives each compiler the whole machine. Slower but
+          rem reliable; the Libraries/ThirdParty caches keep total time sane.
+          rem Redirect ALL output to a log file (kept as the LAST command so the
+          rem step still fails with cmake's exit code). GitHub prunes failed-step
+          rem logs within minutes, so the log is uploaded as an artifact below --
+          rem that is the only way to see the real error after the fact.
+          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=1 > "%TBUILD%\build.log" 2>&1
+
+      - name: Build log tail + state (ALWAYS, survives log pruning).
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host "=== pagefile / disk / RAM at build end ==="
+          Get-WmiObject Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
+          Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" |
+            ForEach-Object { "{0} free={1}GB" -f $_.DeviceID,[int]($_.FreeSpace/1GB) }
+          $log = "$env:TBUILD\build.log"
+          if (Test-Path $log) {
+            $tail = "$env:TBUILD\build-tail.log"
+            Get-Content $log -Tail 800 | Set-Content $tail
+            Write-Host "=== build.log tail (last 800 lines) ==="
+            Get-Content $tail
+          } else {
+            Write-Host "NO build.log produced (configure.bat likely failed before the build)."
+          }
+
+      - name: Upload build log tail (ALWAYS).
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-tail
+          path: ${{ env.TBUILD }}\build-tail.log
+          retention-days: 5
+          if-no-files-found: ignore
 
       - name: Collect artifact.
         shell: bash
