@@ -2,6 +2,9 @@ name: Diag (disk + memory)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [desktop-fork]
+    paths: ['.github/workflows/diag.yml']
 
 jobs:
   diag:
