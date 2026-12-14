@@ -218,24 +218,26 @@ jobs:
             -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' || true
           echo "After prune:"; df -h "$LIBS" | tail -1
 
-      - name: Enlarge pagefile (fix runner OOM / lost-communication on serial MSVC build).
+      - name: Enlarge pagefile (fix runner OOM without starving build disk).
         shell: pwsh
         continue-on-error: true
         run: |
-          # The heaviest Telegram TUs (rpl / flat_map / variant templates) plus
-          # the Release link can exceed the 16 GB runner's commit limit. When
-          # they do, the job dies with "Out of memory" or "the hosted runner
-          # lost communication with the server" (the agent is starved of memory
-          # and loses its heartbeat).
+          # The heaviest Telegram TUs plus the Release link can exceed the 16 GB
+          # runner's commit limit; when they do the job dies with "Out of memory"
+          # or "the hosted runner lost communication with the server".
           #
-          # windows-latest ships a SYSTEM-MANAGED pagefile, so there is NO
-          # Win32_PageFileSetting instance to resize -- the previous
-          # Set-CimInstance loop was a silent no-op (its `if ($pf)` was always
-          # false). Turn automatic management OFF and create an explicit, large
-          # pagefile on C:. The Memory Manager honours the larger maximum
-          # without a reboot, giving heavy compiles/links commit instead of an
-          # OOM. Order matters: create the explicit entry BEFORE relying on it,
-          # and keep a modest InitialSize so the reservation always allocates.
+          # windows-latest ships a SYSTEM-MANAGED pagefile (on D:), so there is
+          # no Win32_PageFileSetting instance to resize -- the original
+          # Set-CimInstance loop was a silent no-op. A previous attempt forced a
+          # big pagefile onto C:, which fixed the OOM (compiled ~3h clean) but
+          # then the growing pagefile ate C: and the build died with C1085
+          # "No space left on device" writing a late .obj -- C: is where the
+          # build writes its Release objects.
+          #
+          # Fix: put the explicit pagefile on the fixed disk with the MOST free
+          # space (the D: temp disk, never the C: build-output disk), sized to
+          # leave a safety margin on that disk. This keeps the memory headroom
+          # while returning C: to the free space the last green build had.
           $ErrorActionPreference = 'Continue'
           try {
             $cs = Get-WmiObject -Class Win32_ComputerSystem -EnableAllPrivileges
@@ -244,23 +246,41 @@ jobs:
               [void]$cs.Put()
               Write-Host "AutomaticManagedPagefile disabled."
             }
-            $pf = Get-WmiObject -Class Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
-            if ($pf) {
-              $pf.InitialSize = 4096
-              $pf.MaximumSize = 24576
-              [void]$pf.Put()
-              Write-Host "Resized existing C:\pagefile.sys."
+            # Drop any explicit C: pagefile so it never competes with build output.
+            $cpf = Get-WmiObject -Class Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
+            if ($cpf) { $cpf.Delete(); Write-Host "Removed C:\pagefile.sys." }
+
+            # Pick the non-C: fixed disk with the most free space (fall back to C:).
+            $disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
+            foreach ($d in $disks) {
+              Write-Host ("drive {0} free={1}GB size={2}GB" -f `
+                $d.DeviceID, [int]($d.FreeSpace/1GB), [int]($d.Size/1GB))
+            }
+            $target = $disks | Where-Object { $_.DeviceID -ne 'C:' } |
+              Sort-Object FreeSpace -Descending | Select-Object -First 1
+            if (-not $target) { $target = $disks | Where-Object { $_.DeviceID -eq 'C:' } }
+            $drive = $target.DeviceID                      # e.g. 'D:'
+            $freeMB = [int]($target.FreeSpace / 1MB)
+            # Leave 3 GB headroom on the chosen disk; cap the pagefile at 16 GB.
+            $maxMB = [math]::Min(16384, $freeMB - 3072)
+            if ($maxMB -lt 4096) { $maxMB = 4096 }         # ensure a useful floor
+            $initMB = [math]::Min(2048, [int]($maxMB / 2)) # small reservation
+            $path = "$drive\pagefile.sys"                  # e.g. 'D:\pagefile.sys'
+            # WQL needs backslashes doubled: Name='D:\\pagefile.sys'
+            $filter = "Name='" + $path.Replace('\','\\') + "'"
+            $existing = Get-WmiObject -Class Win32_PageFileSetting -Filter $filter
+            if ($existing) {
+              $existing.InitialSize = $initMB
+              $existing.MaximumSize = $maxMB
+              [void]$existing.Put()
+              Write-Host "Resized $path to $initMB/$maxMB MB."
             } else {
               [void](Set-WmiInstance -Class Win32_PageFileSetting -Arguments @{
-                Name        = 'C:\pagefile.sys'
-                InitialSize = 4096
-                MaximumSize = 24576
-              })
-              Write-Host "Created explicit C:\pagefile.sys."
+                Name = $path; InitialSize = $initMB; MaximumSize = $maxMB })
+              Write-Host "Created $path at $initMB/$maxMB MB."
             }
-            Get-WmiObject Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
-            Get-CimInstance Win32_OperatingSystem |
-              Format-List TotalVirtualMemorySize,FreeVirtualMemory
+            Get-WmiObject Win32_PageFileSetting |
+              Format-List Name,InitialSize,MaximumSize
           } catch {
             Write-Host "pagefile tweak skipped: $($_.Exception.Message)"
           }
