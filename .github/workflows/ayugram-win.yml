@@ -218,23 +218,49 @@ jobs:
             -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' || true
           echo "After prune:"; df -h "$LIBS" | tail -1
 
-      - name: Enlarge pagefile (defense-in-depth vs C1060 out-of-heap).
+      - name: Enlarge pagefile (fix runner OOM / lost-communication on serial MSVC build).
         shell: pwsh
         continue-on-error: true
         run: |
-          # The heaviest Telegram TUs (rpl / flat_map / variant templates) can
-          # exceed the 16 GB runner's commit limit. Raising the pagefile MAXIMUM
-          # lets Windows grow backing store on demand (no reboot needed), so a
-          # compiler that spikes gets commit instead of C1060.
+          # The heaviest Telegram TUs (rpl / flat_map / variant templates) plus
+          # the Release link can exceed the 16 GB runner's commit limit. When
+          # they do, the job dies with "Out of memory" or "the hosted runner
+          # lost communication with the server" (the agent is starved of memory
+          # and loses its heartbeat).
+          #
+          # windows-latest ships a SYSTEM-MANAGED pagefile, so there is NO
+          # Win32_PageFileSetting instance to resize -- the previous
+          # Set-CimInstance loop was a silent no-op (its `if ($pf)` was always
+          # false). Turn automatic management OFF and create an explicit, large
+          # pagefile on C:. The Memory Manager honours the larger maximum
+          # without a reboot, giving heavy compiles/links commit instead of an
+          # OOM. Order matters: create the explicit entry BEFORE relying on it,
+          # and keep a modest InitialSize so the reservation always allocates.
           $ErrorActionPreference = 'Continue'
           try {
-            $pf = Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue
-            if ($pf) {
-              foreach ($p in $pf) {
-                Set-CimInstance -InputObject $p -Property @{ InitialSize = 8192; MaximumSize = 32768 }
-              }
+            $cs = Get-WmiObject -Class Win32_ComputerSystem -EnableAllPrivileges
+            if ($cs.AutomaticManagedPagefile) {
+              $cs.AutomaticManagedPagefile = $false
+              [void]$cs.Put()
+              Write-Host "AutomaticManagedPagefile disabled."
             }
-            Get-CimInstance Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
+            $pf = Get-WmiObject -Class Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
+            if ($pf) {
+              $pf.InitialSize = 4096
+              $pf.MaximumSize = 24576
+              [void]$pf.Put()
+              Write-Host "Resized existing C:\pagefile.sys."
+            } else {
+              [void](Set-WmiInstance -Class Win32_PageFileSetting -Arguments @{
+                Name        = 'C:\pagefile.sys'
+                InitialSize = 4096
+                MaximumSize = 24576
+              })
+              Write-Host "Created explicit C:\pagefile.sys."
+            }
+            Get-WmiObject Win32_PageFileSetting | Format-List Name,InitialSize,MaximumSize
+            Get-CimInstance Win32_OperatingSystem |
+              Format-List TotalVirtualMemorySize,FreeVirtualMemory
           } catch {
             Write-Host "pagefile tweak skipped: $($_.Exception.Message)"
           }
