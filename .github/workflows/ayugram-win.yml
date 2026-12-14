@@ -222,22 +222,21 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          # The heaviest Telegram TUs plus the Release link can exceed the 16 GB
-          # runner's commit limit; when they do the job dies with "Out of memory"
-          # or "the hosted runner lost communication with the server".
+          # MEASURED on this runner (see the diag workflow):
+          #   RAM = 8 GB (NOT 16), default pagefile ~1.9 GB on C:
+          #   C: 27.7 GB free (holds the Release .obj -- tight)
+          #   D: 109.9 GB free (nearly empty, huge)
+          # 8 GB RAM + a tiny pagefile cannot link the full static Telegram.exe,
+          # so the job died with "Out of memory" / "lost communication". An
+          # earlier try forced a big pagefile onto C: and the growing file ate
+          # C:, giving C1085 "No space left on device" on a late .obj; a later
+          # try put it on D: but a stray 16 GB cap left only 8+16=24 GB commit,
+          # still too little for the link.
           #
-          # windows-latest ships a SYSTEM-MANAGED pagefile (on D:), so there is
-          # no Win32_PageFileSetting instance to resize -- the original
-          # Set-CimInstance loop was a silent no-op. A previous attempt forced a
-          # big pagefile onto C:, which fixed the OOM (compiled ~3h clean) but
-          # then the growing pagefile ate C: and the build died with C1085
-          # "No space left on device" writing a late .obj -- C: is where the
-          # build writes its Release objects.
-          #
-          # Fix: put the explicit pagefile on the fixed disk with the MOST free
-          # space (the D: temp disk, never the C: build-output disk), sized to
-          # leave a safety margin on that disk. This keeps the memory headroom
-          # while returning C: to the free space the last green build had.
+          # Fix: a LARGE pagefile on the roomy D: disk (never C:), and remove the
+          # small C: pagefile so C: stays entirely for build output. D: has 110 GB
+          # free, so 8 GB RAM + up to 64 GB pagefile = ~72 GB commit, far above
+          # what the link needs.
           $ErrorActionPreference = 'Continue'
           try {
             $cs = Get-WmiObject -Class Win32_ComputerSystem -EnableAllPrivileges
@@ -246,7 +245,8 @@ jobs:
               [void]$cs.Put()
               Write-Host "AutomaticManagedPagefile disabled."
             }
-            # Drop any explicit C: pagefile so it never competes with build output.
+            # Remove the small default C: pagefile: C: is only ~28 GB free and is
+            # where the build writes its .obj, so nothing paging belongs there.
             $cpf = Get-WmiObject -Class Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
             if ($cpf) { $cpf.Delete(); Write-Host "Removed C:\pagefile.sys." }
 
@@ -259,13 +259,14 @@ jobs:
             $target = $disks | Where-Object { $_.DeviceID -ne 'C:' } |
               Sort-Object FreeSpace -Descending | Select-Object -First 1
             if (-not $target) { $target = $disks | Where-Object { $_.DeviceID -eq 'C:' } }
-            $drive = $target.DeviceID                      # e.g. 'D:'
+            $drive = $target.DeviceID                       # e.g. 'D:'
             $freeMB = [int]($target.FreeSpace / 1MB)
-            # Leave 3 GB headroom on the chosen disk; cap the pagefile at 16 GB.
-            $maxMB = [math]::Min(16384, $freeMB - 3072)
-            if ($maxMB -lt 4096) { $maxMB = 4096 }         # ensure a useful floor
-            $initMB = [math]::Min(2048, [int]($maxMB / 2)) # small reservation
-            $path = "$drive\pagefile.sys"                  # e.g. 'D:\pagefile.sys'
+            # Big pagefile: cap at 64 GB, but leave 10 GB headroom on the disk.
+            $maxMB = [math]::Min(65536, $freeMB - 10240)
+            if ($maxMB -lt 8192) { $maxMB = 8192 }          # useful floor
+            # Pre-reserve a solid initial size so the link does not wait on growth.
+            $initMB = [math]::Min(16384, [int]($maxMB / 2))
+            $path = "$drive\pagefile.sys"                   # e.g. 'D:\pagefile.sys'
             # WQL needs backslashes doubled: Name='D:\\pagefile.sys'
             $filter = "Name='" + $path.Replace('\','\\') + "'"
             $existing = Get-WmiObject -Class Win32_PageFileSetting -Filter $filter
