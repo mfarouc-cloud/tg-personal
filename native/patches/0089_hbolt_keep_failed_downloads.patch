@@ -1,0 +1,17 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 707a949..3d6fa1c 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -1676,7 +1676,11 @@ private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerI
+         return withRetry(valid, attempt: 0)
+         |> map { finallyFailed -> (rejectedIds: [Int32], goneIds: [Int32]) in
+             // HBOLT 0062: free this chunk's downloaded media from the cache as soon as it is sent.
+-            let resourceIds = valid.compactMap { hboltSonicResourceId($0) }
++            // HBOLT 0089: only what was actually SENT. An item that still failed keeps its downloaded file,
++            // so the next retry pass (or a manual Resume) uploads it straight away instead of downloading a
++            // protected item all over again.
++            let failedSet = Set(finallyFailed.map { $0.id.id })
++            let resourceIds = valid.filter { !failedSet.contains($0.id.id) }.compactMap { hboltSonicResourceId($0) }
+             if !resourceIds.isEmpty {
+                 hboltSonicCleanup.add((account.postbox.mediaBox.removeCachedResources(resourceIds, force: true) |> ignoreValues).start())
+             }

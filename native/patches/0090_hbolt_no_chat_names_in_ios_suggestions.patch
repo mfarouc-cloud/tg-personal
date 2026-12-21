@@ -1,0 +1,60 @@
+diff --git a/submodules/TelegramIntents/Sources/TelegramIntents.swift b/submodules/TelegramIntents/Sources/TelegramIntents.swift
+index 1198a2d..62d2d90 100644
+--- a/submodules/TelegramIntents/Sources/TelegramIntents.swift
++++ b/submodules/TelegramIntents/Sources/TelegramIntents.swift
+@@ -54,7 +54,15 @@ public enum SendMessageIntentSubject: CaseIterable {
+     }
+ }
+ 
++// HBOLT 0090: never tell iOS who you talk to. Donated intents put chat names (with the app's icon) in the
++// Share sheet's suggestion row, Spotlight and Siri Suggestions, which gives away what the disguised app is.
++private let hboltNoSuggestions = true
++
+ public func donateSendMessageIntent(account: Account, sharedContext: SharedAccountContext, intentContext: SendMessageIntentContext, peerIds: [EnginePeer.Id]) {
++    if hboltNoSuggestions {
++        deleteAllSendMessageIntents()
++        return
++    }
+     if #available(iOSApplicationExtension 13.2, iOS 13.2, *) {
+         let _ = (sharedContext.accountManager.transaction { transaction -> Bool in
+             if case .none = transaction.getAccessChallengeData() {
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 62ce57b..27438ce 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -1723,6 +1723,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         
+         // HBOLT: notifications are fully off; drop any APNs token from older builds.
+         UIApplication.shared.unregisterForRemoteNotifications()
++        // HBOLT 0090: clear chat suggestions (Share sheet / Siri) donated by older builds.
++        INInteraction.deleteAll(completion: nil)
+         
+         let _ = self.urlSession(identifier: "\(baseAppBundleId).backroundSession")
+         
+diff --git a/submodules/TelegramUI/Sources/SpotlightContacts.swift b/submodules/TelegramUI/Sources/SpotlightContacts.swift
+index 14667fb..e4204ff 100644
+--- a/submodules/TelegramUI/Sources/SpotlightContacts.swift
++++ b/submodules/TelegramUI/Sources/SpotlightContacts.swift
+@@ -39,9 +39,8 @@ private final class SpotlightIndexStorage {
+         
+         self.reload()
+         
+-        if self.items.isEmpty {
+-            CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["telegram-contacts"], completionHandler: { _ in })
+-        }
++        // HBOLT 0090: chats never go into iOS search (Spotlight); wipe anything an older build indexed.
++        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["telegram-contacts"], completionHandler: { _ in })
+     }
+     
+     private func path(peerId: EnginePeer.Id) -> String {
+@@ -290,7 +289,9 @@ private final class SpotlightDataContextImpl {
+     }
+     
+     private func updateContacts(items: [EnginePeer.Id: SpotlightIndexStorageItem]) {
+-        self.indexStorage.update(items: items)
++        // HBOLT 0090: index nothing; an empty set also removes every stored item.
++        let _ = items
++        self.indexStorage.update(items: [:])
+     }
+ }
+ 

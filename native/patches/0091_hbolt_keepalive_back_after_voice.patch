@@ -1,0 +1,82 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+index ff1050c..ebd34b2 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import AVFoundation
++import CallKit
+ 
+ // HBOLT: keeps the app running in the background during long bulk / Sonic forward operations.
+ // iOS suspends network activity ~30s after the screen locks or the app backgrounds; playing an
+@@ -19,6 +20,11 @@ public final class HBOLTBackgroundKeepAlive {
+     // whether a re-check is already scheduled while the audio is busy with a call / recording.
+     private var didActivateSession = false
+     private var retryScheduled = false
++    // HBOLT 0091: Telegram's own audio is in use (a Telegram call / voice chat, a recording, or a voice or
++    // video message playing). Fed by the app from Telegram's audio-session state.
++    private var telegramAudioInUse = false
++    // Phone calls and other apps' calls (FaceTime, WhatsApp...) show up here.
++    private let callObserver = CXCallObserver()
+ 
+     private init() {
+         // HBOLT 0072: recover the keep-alive if another app's audio (a call, a video, music starting)
+@@ -30,12 +36,36 @@ public final class HBOLTBackgroundKeepAlive {
+         center.addObserver(self, selector: #selector(self.handleMediaReset), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+     }
+ 
+-    // HBOLT 0083: the audio session is in use by a call (Telegram or phone, both run in play-and-record) or
+-    // by a voice/video-message recording. Switching it to .playback then would cut the microphone, so the
+-    // keep-alive must not touch it at those moments.
++    // HBOLT 0083 / 0091: the audio is in use by a call or a recording (or Telegram is playing a voice
++    // message). Taking the session over then would cut the microphone or the playback, so the keep-alive
++    // must not touch it. 0083 looked only at the session category, which can stay "play and record" after
++    // a voice message ends, so the keep-alive could wait far too long to come back. Now it asks Telegram's
++    // own audio state plus the system's call list, and comes back the moment the audio is released.
+     private func audioBusyWithCallOrRecording() -> Bool {
+-        let category = AVAudioSession.sharedInstance().category
+-        return category == .playAndRecord || category == .record
++        if self.telegramAudioInUse {
++            return true
++        }
++        return self.callObserver.calls.contains(where: { !$0.hasEnded })
++    }
++
++    /// HBOLT 0091: called (on the main thread) whenever Telegram's own audio starts or stops being used.
++    public func setTelegramAudioInUse(_ inUse: Bool) {
++        let apply: () -> Void = { [weak self] in
++            guard let self = self else {
++                return
++            }
++            let wasInUse = self.telegramAudioInUse
++            self.telegramAudioInUse = inUse
++            if wasInUse && !inUse {
++                // The voice message / call / recording just ended: take the keep-alive back right away.
++                self.resumeIfActive()
++            }
++        }
++        if Thread.isMainThread {
++            apply()
++        } else {
++            DispatchQueue.main.async(execute: apply)
++        }
+     }
+ 
+     // While the audio is busy, check again shortly instead of taking it over (main thread only).
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 27438ce..88cb321 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -1236,6 +1236,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+                     HBOLTBackgroundKeepAlive.shared.stop()
+                 }
+             })
++            // HBOLT 0091: tell the keep-alive when Telegram's own audio (call, recording, voice playback) is
++            // in use, so it steps aside then and comes back the moment it ends.
++            let _ = (self.hasActiveAudioSession.get()
++            |> deliverOnMainQueue).start(next: { inUse in
++                HBOLTBackgroundKeepAlive.shared.setTelegramAudioInUse(inUse)
++            })
+ 
+             // HBOLT 0069: turn on the Stealth disguise cover (glowing-ball screen; 5 centre taps
+             // to reveal the real app). Hides what the app is from anyone who opens the phone.

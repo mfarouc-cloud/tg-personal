@@ -1,0 +1,458 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 3d6fa1c..71f3780 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -840,17 +840,36 @@ private func hboltReferenceSendRun(account: Account, messages: [Message], toPeer
+ //    present in Saved Messages; a server-refused item counts as "Rejected by Server" and never as
+ //    saved. Final counts are reported in Saved Messages when the batch completes.
+ 
++/// HBOLT 0092: what to do with an unfinished transfer when a new Clean Save / Collect starts.
++public enum HBOLTCleanSaveExisting {
++    /// Keep it, paused, on the side; 🔄 Resume continues it later from where it stopped.
++    case keepPaused
++    /// Delete its queue (items already delivered stay delivered).
++    case discard
++}
++
++/// HBOLT 0092: one unfinished transfer, for the Resume / Start choices in the UI.
++public struct HBOLTCleanSaveQueueInfo {
++    /// "active" for the current slot, otherwise the paused queue's own id.
++    public let id: String
++    public let summary: String
++    public let isRunning: Bool
++}
++
+ public enum HBOLTCleanSave {
+     /// Start a bulk Clean Save of all photos/videos in `fromPeerId` (optionally one topic) into the
+     /// account's Saved Messages. Detached from the caller: leaving the screen or cancelling does not
+     /// stop it — it runs to Done. Safe to call again; a run already in progress for this account is
+     /// not duplicated.
+-    public static func start(account: Account, fromPeerId: PeerId, fromThreadId: Int64?, toPeerId: PeerId? = nil, toThreadId: Int64? = nil) {
++    public static func start(account: Account, fromPeerId: PeerId, fromThreadId: Int64?, toPeerId: PeerId? = nil, toThreadId: Int64? = nil, existing: HBOLTCleanSaveExisting = .discard) {
+         // HBOLT 0067: hop off the caller (the UIKit menu action runs on the main thread). Building the
+         // run — and, on a re-trigger, synchronously DISPOSING a stalled in-flight run — must not run on
+         // the main thread: that main-thread teardown was the Resume/Start crash. The work queue is the
+         // safe home for all of it.
+         hboltBulkWorkQueue.async {
++            if case .keepPaused = existing {
++                hboltCleanSaveShelveActive(accountId: account.peerId.toInt64())
++            }
+             hboltCleanSaveStartRun(account: account, fromPeerId: fromPeerId, fromThreadId: fromThreadId, toPeerId: toPeerId ?? account.peerId, toThreadId: toThreadId)
+         }
+     }
+@@ -859,8 +878,11 @@ public enum HBOLTCleanSave {
+     /// chat, regrouped into albums of 10. Reuses the exact same reliable engine (fresh references, album
+     /// recovery, per-chunk retry, zero-loss re-queue, cache eviction) one chat at a time; the durable
+     /// queue carries the remaining chat list so a kick/kill/relaunch resumes at the exact chat and item.
+-    public static func startCollect(account: Account, fromPeerIds: [PeerId], toPeerId: PeerId, toThreadId: Int64?) {
++    public static func startCollect(account: Account, fromPeerIds: [PeerId], toPeerId: PeerId, toThreadId: Int64?, existing: HBOLTCleanSaveExisting = .discard) {
+         hboltBulkWorkQueue.async {
++            if case .keepPaused = existing {
++                hboltCleanSaveShelveActive(accountId: account.peerId.toInt64())
++            }
+             hboltCollectStartRun(account: account, fromPeerIds: fromPeerIds, toPeerId: toPeerId, toThreadId: toThreadId)
+         }
+     }
+@@ -876,12 +898,38 @@ public enum HBOLTCleanSave {
+     /// HBOLT 0060: manual "resume / refresh" — continue the saved durable queue from where it stopped
+     /// (e.g. a connection drop that stalled the run), cancelling any stalled run first. Does nothing
+     /// if there is no unfinished batch.
+-    public static func resumeNow(account: Account) {
++    public static func resumeNow(account: Account, queueId: String? = nil) {
+         hboltBulkWorkQueue.async {
+-            hboltCleanSaveResumeForced(account: account)
++            hboltCleanSaveResumeForced(account: account, queueId: queueId)
+         }
+     }
+ 
++    /// HBOLT 0092: delete one transfer kept paused on the side (items already delivered stay delivered).
++    public static func deletePaused(account: Account, queueId: String) {
++        hboltBulkWorkQueue.async {
++            let removed = HBOLTCleanSaveStore.removeFromShelf(accountId: account.peerId.toInt64(), queueId: queueId) != nil
++            let text = removed ? "🗑 Paused transfer deleted. Anything already delivered stays delivered." : "🗑 That paused transfer no longer exists."
++            hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: text).start())
++        }
++    }
++
++    /// HBOLT 0092: every unfinished transfer of this account — the current one (running, paused by Stop,
++    /// or waiting for a retry of its failed items) first, then the ones kept paused on the side.
++    public static func unfinishedQueues(account: Account) -> [HBOLTCleanSaveQueueInfo] {
++        let accountId = account.peerId.toInt64()
++        hboltCleanSaveLock.lock()
++        let running = hboltCleanSaveActiveDisposables[accountId] != nil
++        hboltCleanSaveLock.unlock()
++        var result: [HBOLTCleanSaveQueueInfo] = []
++        if let active = HBOLTCleanSaveStore.load(accountId: accountId), active.hasWork || active.awaitingManualRetry {
++            result.append(HBOLTCleanSaveQueueInfo(id: "active", summary: hboltQueueSummary(active), isRunning: running && !active.stoppedByUser && !active.awaitingManualRetry))
++        }
++        for paused in HBOLTCleanSaveStore.loadShelf(accountId: accountId) {
++            result.append(HBOLTCleanSaveQueueInfo(id: paused.queueId, summary: hboltQueueSummary(paused), isRunning: false))
++        }
++        return result
++    }
++
+     /// HBOLT 0070 / 0087: STOP = PAUSE. Cancel the running Clean Save / Collect but KEEP its durable queue,
+     /// so nothing that has not reached the target yet is lost: 🔄 Resume continues exactly where it stopped.
+     /// A stopped batch is never auto-resumed at app launch; only the manual Resume (or a new Clean Save /
+@@ -922,8 +970,42 @@ public enum HBOLTCleanSave {
+     }
+ }
+ 
+-private func hboltCleanSaveResumeForced(account: Account) {
++// HBOLT 0092: move the current transfer (if it still has work) onto the paused shelf. Its run, if any, is
++// cancelled first and its session invalidated, so it can't write over the slot afterwards.
++private func hboltCleanSaveShelveActive(accountId: Int64) {
++    hboltCleanSaveLock.lock()
++    let existing = hboltCleanSaveActiveDisposables[accountId]
++    hboltCleanSaveBumpGenerationLocked(accountId)
++    hboltCleanSaveLock.unlock()
++    existing?.dispose()
++    if var current = HBOLTCleanSaveStore.load(accountId: accountId), current.hasWork || current.awaitingManualRetry {
++        current.stoppedByUser = true
++        HBOLTCleanSaveStore.appendToShelf(current)
++    }
++    HBOLTCleanSaveStore.clear(accountId: accountId)
++}
++
++private func hboltCleanSaveResumeForced(account: Account, queueId: String?) {
+     let accountId = account.peerId.toInt64()
++    // HBOLT 0092: pick which unfinished transfer to continue. A paused one taken off the shelf becomes the
++    // current one; whatever was current (if it still has work) goes onto the shelf, paused — never lost.
++    let current = HBOLTCleanSaveStore.load(accountId: accountId)
++    let currentHasWork = current.map { $0.hasWork || $0.awaitingManualRetry } ?? false
++    var wantedFromShelf: String?
++    if let queueId = queueId, queueId != "active" {
++        wantedFromShelf = queueId
++    } else if queueId == nil && !currentHasWork {
++        wantedFromShelf = HBOLTCleanSaveStore.loadShelf(accountId: accountId).first?.queueId
++    }
++    if let wanted = wantedFromShelf {
++        if let picked = HBOLTCleanSaveStore.removeFromShelf(accountId: accountId, queueId: wanted) {
++            hboltCleanSaveShelveActive(accountId: accountId)
++            HBOLTCleanSaveStore.save(picked)
++        } else if queueId != nil {
++            hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Resume: that paused transfer no longer exists.").start())
++            return
++        }
++    }
+     var loaded = HBOLTCleanSaveStore.load(accountId: accountId)
+     // HBOLT 0082: a run that ended with real transfer failures is kept for this manual Resume, which now
+     // retries only those failed items.
+@@ -950,8 +1032,7 @@ private func hboltCleanSaveResumeForced(account: Account) {
+     let disposable = hboltCleanSaveBeginFresh(accountId)
+     HBOLTCleanSaveActivity.shared.begin()
+     let session = HBOLTCleanSaveSession(account: account, state: state)
+-    let remaining = state.pending.count + state.retryPending.count
+-    let work = hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Clean Save resumed: continuing \(remaining) item(s) from where it stopped.")
++    let work = hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Resumed: \(hboltQueueSummary(state)). Continuing from where it stopped.")
+     |> then(hboltCleanSaveProcess(session: session))
+     disposable.set((work
+     |> afterDisposed {
+@@ -1005,6 +1086,9 @@ private struct HBOLTCleanSaveState: Codable {
+     // HBOLT 0087: the user pressed Stop. The queue is kept (zero loss) for the manual Resume, but it is
+     // never auto-resumed at launch.
+     var stoppedByUser: Bool
++    // HBOLT 0092: identity and start time, so several paused transfers can be told apart and picked.
++    var queueId: String
++    var createdAt: Double
+ 
+     init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0, sourceDrained: Bool = true) {
+         self.accountId = accountId
+@@ -1030,12 +1114,14 @@ private struct HBOLTCleanSaveState: Codable {
+         self.awaitingManualRetry = false
+         self.retryFromLeftover = false
+         self.stoppedByUser = false
++        self.queueId = UUID().uuidString
++        self.createdAt = Date().timeIntervalSince1970
+     }
+ 
+     // HBOLT 0066: tolerant decode so a queue saved by an older build (before these fields existed)
+     // still loads and resumes, instead of failing to decode and silently losing the whole batch.
+     enum CodingKeys: String, CodingKey {
+-        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained, goneIds, collectFailed, failedLeftover, awaitingManualRetry, retryFromLeftover, stoppedByUser
++        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained, goneIds, collectFailed, failedLeftover, awaitingManualRetry, retryFromLeftover, stoppedByUser, queueId, createdAt
+     }
+ 
+     init(from decoder: Decoder) throws {
+@@ -1064,6 +1150,8 @@ private struct HBOLTCleanSaveState: Codable {
+         self.awaitingManualRetry = (try c.decodeIfPresent(Bool.self, forKey: .awaitingManualRetry)) ?? false
+         self.retryFromLeftover = (try c.decodeIfPresent(Bool.self, forKey: .retryFromLeftover)) ?? false
+         self.stoppedByUser = (try c.decodeIfPresent(Bool.self, forKey: .stoppedByUser)) ?? false
++        self.queueId = (try c.decodeIfPresent(String.self, forKey: .queueId)) ?? UUID().uuidString
++        self.createdAt = (try c.decodeIfPresent(Double.self, forKey: .createdAt)) ?? 0.0
+     }
+ 
+     // HBOLT 0080: true while the batch still has work: queued items, items waiting for a retry pass, a
+@@ -1109,12 +1197,107 @@ private enum HBOLTCleanSaveStore {
+     }
+ 
+     static func hasPending(accountId: Int64) -> Bool {
++        if !loadShelf(accountId: accountId).isEmpty {
++            return true
++        }
+         lock.lock(); defer { lock.unlock() }
+         guard let url = url(accountId: accountId), let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(HBOLTCleanSaveState.self, from: data) else {
+             return false
+         }
+         return state.hasWork || state.awaitingManualRetry
+     }
++
++    // HBOLT 0092: the paused shelf — transfers set aside (paused) when a new one was started, kept on disk
++    // until the user resumes or deletes them. Never auto-run.
++    private static func shelfUrl(accountId: Int64) -> URL? {
++        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
++            return nil
++        }
++        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
++        return base.appendingPathComponent("hbolt-cleansave-\(accountId)-paused.json")
++    }
++
++    private static func loadShelfLocked(accountId: Int64) -> [HBOLTCleanSaveState] {
++        guard let url = shelfUrl(accountId: accountId), let data = try? Data(contentsOf: url) else {
++            return []
++        }
++        return (try? JSONDecoder().decode([HBOLTCleanSaveState].self, from: data)) ?? []
++    }
++
++    private static func saveShelfLocked(accountId: Int64, _ shelf: [HBOLTCleanSaveState]) {
++        guard let url = shelfUrl(accountId: accountId) else {
++            return
++        }
++        if shelf.isEmpty {
++            try? FileManager.default.removeItem(at: url)
++            return
++        }
++        if let data = try? JSONEncoder().encode(shelf) {
++            try? data.write(to: url, options: .atomic)
++        }
++    }
++
++    static func loadShelf(accountId: Int64) -> [HBOLTCleanSaveState] {
++        lock.lock(); defer { lock.unlock() }
++        return loadShelfLocked(accountId: accountId)
++    }
++
++    static func appendToShelf(_ state: HBOLTCleanSaveState) {
++        lock.lock(); defer { lock.unlock() }
++        var shelf = loadShelfLocked(accountId: state.accountId)
++        shelf.removeAll(where: { $0.queueId == state.queueId })
++        shelf.append(state)
++        saveShelfLocked(accountId: state.accountId, shelf)
++    }
++
++    static func removeFromShelf(accountId: Int64, queueId: String) -> HBOLTCleanSaveState? {
++        lock.lock(); defer { lock.unlock() }
++        var shelf = loadShelfLocked(accountId: accountId)
++        guard let index = shelf.firstIndex(where: { $0.queueId == queueId }) else {
++            return nil
++        }
++        let picked = shelf.remove(at: index)
++        saveShelfLocked(accountId: accountId, shelf)
++        return picked
++    }
++}
++
++// HBOLT 0092: a short, honest description of an unfinished transfer (used in the Resume / Start choices
++// and in the "resumed" notes). A chat that has not been read yet has no item count until it is read.
++private func hboltQueueSummary(_ state: HBOLTCleanSaveState) -> String {
++    let kind: String
++    if state.awaitingManualRetry || state.retryFromLeftover {
++        kind = "🔁 Retry of failed items"
++    } else if state.sourcesTotal > 1 {
++        kind = "📦 Collect"
++    } else {
++        kind = "🫧 Clean Save"
++    }
++    var parts: [String] = []
++    if state.awaitingManualRetry {
++        let failed = state.failedLeftover.values.reduce(0, { $0 + $1.count })
++        parts.append("\(failed) failed item(s) to retry")
++    } else {
++        let queued = state.pending.count + state.retryPending.count
++        if queued > 0 {
++            parts.append("\(queued) item(s) left in this chat")
++        } else if !state.sourceDrained {
++            parts.append("this chat is read again first")
++        }
++        let chatsLeft = state.remainingSources.count
++        if chatsLeft > 0 {
++            parts.append("\(chatsLeft) more chat(s) after it")
++        }
++    }
++    if state.createdAt > 0.0 {
++        let formatter = DateFormatter()
++        formatter.dateFormat = "d MMM HH:mm"
++        parts.append("started \(formatter.string(from: Date(timeIntervalSince1970: state.createdAt)))")
++    }
++    if parts.isEmpty {
++        return kind
++    }
++    return kind + " — " + parts.joined(separator: ", ")
+ }
+ 
+ // HBOLT 0082: turn a finished run's real failures into a fresh run that retries ONLY those items, chat by
+@@ -1366,7 +1549,7 @@ private func hboltCleanSaveResume(account: Account) {
+     }
+     HBOLTCleanSaveActivity.shared.begin()
+     let session = HBOLTCleanSaveSession(account: account, state: state)
+-    let work = hboltReportToSaved(account: account, targetPeerId: nil, text: "🫧 Clean Save resumed: \(state.pending.count) of \(state.total) item(s) left.")
++    let work = hboltReportToSaved(account: account, targetPeerId: nil, text: "🫧 Resumed after restart: \(hboltQueueSummary(state)).")
+     |> then(hboltCleanSaveProcess(session: session))
+     disposable.set((work
+     |> afterDisposed {
+@@ -1513,6 +1696,11 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+             } else {
+                 session.teardown()
+             }
++            // HBOLT 0092: remind about transfers kept paused on the side (never continued automatically).
++            let pausedCount = HBOLTCleanSaveStore.loadShelf(accountId: session.state.accountId).count
++            if pausedCount > 0 {
++                text += "\n⏸️ \(pausedCount) paused transfer(s) are waiting. Tap 🔄 Resume Clean Save to continue one."
++            }
+             return hboltReportToSaved(account: account, targetPeerId: nil, text: text)
+         }
+         let currentSource = PeerId(session.state.sourcePeerId)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+index 8f90d99..1754852 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+@@ -411,24 +411,106 @@ extension PeerInfoScreenNode {
+         guard self.peerId.namespace != Namespaces.Peer.SecretChat else {
+             return
+         }
+-        // HBOLT 0061: pick ANY destination chat (pick yourself for Saved Messages).
+-        let fromPeerId = self.peerId
+-        let fromThreadId = self.chatLocation.threadId
+-        let peerSelectionController = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, updatedPresentationData: self.controller?.updatedPresentationData, filter: [.onlyWriteable, .excludeDisabled], hasFilters: true, multipleSelection: false, selectForumThreads: true))
+-        peerSelectionController.peerSelected = { [weak self, weak peerSelectionController] peer, threadId in
+-            guard let strongSelf = self else {
++        // HBOLT 0092: an unfinished transfer is never wiped silently — ask first (continue / pause / delete).
++        self.hboltAskAboutUnfinishedTransfer { [weak self] existing in
++            guard let self else {
+                 return
+             }
+-            peerSelectionController?.dismiss()
+-            HBOLTCleanSave.start(account: strongSelf.context.account, fromPeerId: fromPeerId, fromThreadId: fromThreadId, toPeerId: peer.id, toThreadId: threadId)
++            // HBOLT 0061: pick ANY destination chat (pick yourself for Saved Messages).
++            let fromPeerId = self.peerId
++            let fromThreadId = self.chatLocation.threadId
++            let peerSelectionController = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, updatedPresentationData: self.controller?.updatedPresentationData, filter: [.onlyWriteable, .excludeDisabled], hasFilters: true, multipleSelection: false, selectForumThreads: true))
++            peerSelectionController.peerSelected = { [weak self, weak peerSelectionController] peer, threadId in
++                guard let strongSelf = self else {
++                    return
++                }
++                peerSelectionController?.dismiss()
++                HBOLTCleanSave.start(account: strongSelf.context.account, fromPeerId: fromPeerId, fromThreadId: fromThreadId, toPeerId: peer.id, toThreadId: threadId, existing: existing)
++            }
++            self.controller?.push(peerSelectionController)
+         }
+-        self.controller?.push(peerSelectionController)
++    }
++
++    // HBOLT 0092: before a new Clean Save / Collect, if the current transfer is unfinished (running, paused
++    // by Stop, or waiting to retry failed items), let the user choose: continue it, pause it and start the
++    // new one (it stays saved and Resume continues it later), or delete it and start the new one.
++    private func hboltAskAboutUnfinishedTransfer(proceed: @escaping (HBOLTCleanSaveExisting) -> Void) {
++        let account = self.context.account
++        guard let current = HBOLTCleanSave.unfinishedQueues(account: account).first(where: { $0.id == "active" }) else {
++            proceed(.discard)
++            return
++        }
++        let presentationData = self.presentationData
++        let actionSheet = ActionSheetController(presentationData: presentationData)
++        let title = (current.isRunning ? "A transfer is still running:\n" : "A transfer isn't finished yet:\n") + current.summary
++        let continueTitle = current.isRunning ? "▶️ Keep it running" : "▶️ Continue it"
++        actionSheet.setItemGroups([
++            ActionSheetItemGroup(items: [
++                ActionSheetTextItem(title: title),
++                ActionSheetButtonItem(title: continueTitle, color: .accent, action: { [weak actionSheet] in
++                    actionSheet?.dismissAnimated()
++                    if !current.isRunning {
++                        HBOLTCleanSave.resumeNow(account: account, queueId: "active")
++                    }
++                }),
++                ActionSheetButtonItem(title: "⏸️ Pause it, start the new one", color: .accent, action: { [weak actionSheet] in
++                    actionSheet?.dismissAnimated()
++                    proceed(.keepPaused)
++                }),
++                ActionSheetButtonItem(title: "🗑 Delete it, start the new one", color: .destructive, action: { [weak actionSheet] in
++                    actionSheet?.dismissAnimated()
++                    proceed(.discard)
++                })
++            ]),
++            ActionSheetItemGroup(items: [
++                ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
++                    actionSheet?.dismissAnimated()
++                })
++            ])
++        ])
++        self.controller?.present(actionSheet, in: .window(.root))
+     }
+ 
+     // HBOLT 0060: manual Resume / Refresh — continue an unfinished Clean Save batch from where it
+     // stopped (e.g. after a connection drop), without re-starting from the beginning.
+     func hboltCleanSaveResumeTap() {
+-        HBOLTCleanSave.resumeNow(account: self.context.account)
++        // HBOLT 0092: with more than one unfinished transfer (the current one plus paused ones), ask which
++        // one to continue; paused ones can also be deleted from here.
++        let account = self.context.account
++        let queues = HBOLTCleanSave.unfinishedQueues(account: account)
++        if queues.count <= 1 {
++            HBOLTCleanSave.resumeNow(account: account, queueId: queues.first?.id)
++            return
++        }
++        let presentationData = self.presentationData
++        let actionSheet = ActionSheetController(presentationData: presentationData)
++        var items: [ActionSheetItem] = [ActionSheetTextItem(title: "Which transfer should continue? The others stay paused.")]
++        for queue in queues {
++            let title = (queue.isRunning ? "▶️ (running) " : "⏸️ ") + queue.summary
++            items.append(ActionSheetButtonItem(title: title, color: .accent, action: { [weak actionSheet] in
++                actionSheet?.dismissAnimated()
++                HBOLTCleanSave.resumeNow(account: account, queueId: queue.id)
++            }))
++        }
++        let paused = queues.filter { $0.id != "active" }
++        var deleteItems: [ActionSheetItem] = []
++        for queue in paused {
++            deleteItems.append(ActionSheetButtonItem(title: "🗑 Delete: " + queue.summary, color: .destructive, action: { [weak actionSheet] in
++                actionSheet?.dismissAnimated()
++                HBOLTCleanSave.deletePaused(account: account, queueId: queue.id)
++            }))
++        }
++        var groups: [ActionSheetItemGroup] = [ActionSheetItemGroup(items: items)]
++        if !deleteItems.isEmpty {
++            groups.append(ActionSheetItemGroup(items: deleteItems))
++        }
++        groups.append(ActionSheetItemGroup(items: [
++            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
++                actionSheet?.dismissAnimated()
++            })
++        ]))
++        actionSheet.setItemGroups(groups)
++        self.controller?.present(actionSheet, in: .window(.root))
+     }
+ 
+     // HBOLT 0070: Stop — cancel the running Clean Save / Collect and clear its queue (Resume won't continue).
+@@ -443,6 +525,13 @@ extension PeerInfoScreenNode {
+         guard self.peerId.namespace != Namespaces.Peer.SecretChat else {
+             return
+         }
++        // HBOLT 0092: ask about an unfinished transfer first (continue / pause / delete).
++        self.hboltAskAboutUnfinishedTransfer { [weak self] existing in
++            self?.hboltCollectPickChats(existing: existing)
++        }
++    }
++
++    private func hboltCollectPickChats(existing: HBOLTCleanSaveExisting) {
+         let context = self.context
+         let updatedPresentationData = self.controller?.updatedPresentationData
+         let sourcePicker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, updatedPresentationData: updatedPresentationData, filter: [.excludeDisabled], hasChatListSelector: true, hasContactSelector: false, hasGlobalSearch: true, title: "Collect media from chats", multipleSelection: true, immediatelyActivateMultipleSelection: true))
+@@ -461,7 +550,7 @@ extension PeerInfoScreenNode {
+                     return
+                 }
+                 targetPicker?.dismiss()
+-                HBOLTCleanSave.startCollect(account: innerSelf.context.account, fromPeerIds: sourceIds, toPeerId: targetPeer.id, toThreadId: threadId)
++                HBOLTCleanSave.startCollect(account: innerSelf.context.account, fromPeerIds: sourceIds, toPeerId: targetPeer.id, toThreadId: threadId, existing: existing)
+             }
+             self?.controller?.push(targetPicker)
+         }

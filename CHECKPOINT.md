@@ -25,6 +25,16 @@ Verified here: all 84 patches apply cleanly on the pinned commit. Not compiled (
 
 Topic check (round 2): every HBOLT send path (protected / albums / View Once rewrite, bulk, Sonic, Selected, Clean Save, Collect) passes the target topic and replies to its root; the plain forward opens the chosen topic (upstream). Verified here: all 89 patches apply cleanly on the pinned commit. Not compiled.
 
+## Native patches 0089–0092 — round 3 (not built yet)
+| # | Change | Details | Files |
+|---|---|---|---|
+| 0089 | A failed item is never downloaded twice | After each album the cache is freed only for items actually sent; an item that failed keeps its downloaded file, so the retry pass / Resume uploads it straight away (matters most for protected media, which must be downloaded) | `HBOLTBulkForward.swift` |
+| 0090 | No chat names outside the app | No Siri / Share-sheet suggestions (intent donations off, old ones deleted at launch) and no Spotlight entries (index emptied, old entries wiped) — nothing ties people's names to the Pay icon | `TelegramIntents.swift`, `SpotlightContacts.swift`, `AppDelegate.swift` |
+| 0091 | Keep-alive comes back right after a voice message | Busy check now follows Telegram's own audio state (call, recording, voice playback) plus the system call list, instead of the session category that could stay "play and record"; resumes the moment Telegram releases the audio | `HBOLTBackgroundKeepAlive.swift`, `AppDelegate.swift` |
+| 0092 | Unfinished transfers are never wiped silently; several can be paused | Starting Clean Save / Collect while one is unfinished asks: Continue it / Pause it and start the new one / Delete it. Paused ones are kept in `hbolt-cleansave-<account>-paused.json` (never auto-run); Resume asks which one to continue when there are several (and can delete paused ones); clearer "Resumed: …" notes (also for a Collect stopped before its chat was read); the final report reminds about paused transfers | `HBOLTBulkForward.swift`, `PeerInfoScreenMessageActions.swift` |
+
+Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
+
 ## Native patch 0061 — remove the online-gate regression + Clean Save to any chat
 The 0060 online-gate was a mistake: it waited for an exact `online` status, so it PAUSED in the background and got stuck for up to 15 min in the `updating` (syncing) state, needing an app restart to continue. Removed it — the run relies again on Telegram's own pending-message retry on reconnect (and the manual Resume button from 0060). Also: Clean Save now opens a **destination picker** — save to any chat you choose (pick yourself for Saved Messages), not only Saved Messages. `HBOLTBulkForward.swift` (state gains a target peer/thread; online-gate calls removed), `PeerInfoScreenMessageActions.swift` (picker).
 
