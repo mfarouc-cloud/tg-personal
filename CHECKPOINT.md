@@ -35,6 +35,15 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 7 — patch 0099 (prepared, not built)
+
+- **0099 hide_dot_reachable_and_tappable** — the "hide everything" dot was pinned with its bottom at the
+  safe-area TOP (0086), which pushed the whole 34x26 button ABOVE the safe area: too high to reach, and
+  up in the status-bar strip taps did not register. It now sits on the right edge at mid-height, fully
+  inside the safe area, with a 44x44 touch target — reachable by thumb, clear of the top navigation
+  buttons and the bottom compose button. Function (tap -> hide) was already correct; only placement
+  changed.
+
 ## Round 6 — patches 0097–0098 (prepared, not built)
 
 - **0097 download_all_media_and_links_into_chat** — first take (superseded by 0098): pulled the chat's
