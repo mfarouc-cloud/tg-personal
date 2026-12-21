@@ -35,6 +35,17 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 6 — patch 0097 (prepared, not built)
+
+- **0097 download_all_media_and_links_into_chat** — a new action **"⬇️ Download all media & links here"**
+  in the media menu. For a chat whose history was never fully loaded (e.g. a personal storage group you
+  never scrolled to the top of), media and links can look "missing" even though nobody deleted them. This
+  reads the WHOLE chat from the server (every media kind + links) and stores it locally, so the Media /
+  Links tabs fill in and everything becomes selectable / collectable. Reads + stores only; it opens,
+  joins and fetches nothing from the links themselves. Shows a start toast and a "loaded N items" toast.
+  Note: this populates the Media / Links tabs and selection reliably; the main chat timeline's infinite
+  scroll is Telegram's own and is not rewritten here.
+
 ## Round 5 — patches 0095–0096 (built on request)
 
 - **0095 show_deleted_messages_marker_and_keep_cleared_history** — "🗂 Keep deleted messages" now does
