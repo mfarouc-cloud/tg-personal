@@ -1,0 +1,140 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+index 9aec5d9..6ae1319 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -2,7 +2,7 @@ import Foundation
+ import UIKit
+ 
+ // HBOLT 0076: quick "hide everything" toggle. A small floating "✳" button sits in the top corner on top
+-// of the app. Tapping it drops an opaque "empty chat list" screen over everything, so the account looks
++// of the app. Tapping it drops an opaque wallet screen (0086; was an "empty chat list") over everything, so the account looks
+ // brand new with no conversations; tapping it again removes the screen and the real app is back. It is
+ // all window-based (no surgery on Telegram's chat list), so it is safe and reliable. The button window
+ // lets touches pass through everywhere except the button itself. It sits below the Stealth lock, so the
+@@ -97,7 +97,7 @@ public final class HBOLTHideChats {
+         let window = UIWindow(windowScene: scene)
+         window.windowLevel = UIWindow.Level(rawValue: 800000.0)
+         window.backgroundColor = .systemBackground
+-        window.rootViewController = HBOLTEmptyChatsController()
++        window.rootViewController = HBOLTHiddenWalletController()
+         window.isHidden = false
+         self.coverWindow = window
+     }
+@@ -134,11 +134,14 @@ private final class HBOLTHideButtonController: UIViewController {
+         button.alpha = 0.5
+         button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+         self.view.addSubview(button)
++        // HBOLT 0086: the dot sits in the status-bar strip, just above the navigation bar, instead of on
++        // top of Telegram's own top-right buttons. It stays in the same corner, so it is easy to reach,
++        // but it no longer steals taps meant for the compose / edit / call buttons below it.
+         NSLayoutConstraint.activate([
+-            button.widthAnchor.constraint(equalToConstant: 30.0),
+-            button.heightAnchor.constraint(equalToConstant: 30.0),
+-            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -8.0),
+-            button.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 4.0)
++            button.widthAnchor.constraint(equalToConstant: 34.0),
++            button.heightAnchor.constraint(equalToConstant: 26.0),
++            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -14.0),
++            button.bottomAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 1.0)
+         ])
+     }
+ 
+@@ -147,36 +150,76 @@ private final class HBOLTHideButtonController: UIViewController {
+     }
+ }
+ 
+-private final class HBOLTEmptyChatsController: UIViewController {
++// HBOLT 0086: the hide cover is a plain wallet "activity" screen in the same generic payments style as
++// the Stealth decoy (0074) — a dollar balance and an empty activity list. Nothing on it looks like
++// Telegram, so with chats hidden it looks as if Telegram isn't open at all. Not a copy of any real brand.
++private final class HBOLTHiddenWalletController: UIViewController {
+     override func viewDidLoad() {
+         super.viewDidLoad()
+         self.view.backgroundColor = .systemBackground
+ 
++        let stack = UIStackView()
++        stack.axis = .vertical
++        stack.spacing = 14.0
++        stack.alignment = .fill
++        stack.translatesAutoresizingMaskIntoConstraints = false
++        self.view.addSubview(stack)
++        NSLayoutConstraint.activate([
++            stack.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor, constant: 20.0),
++            stack.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -20.0),
++            stack.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 28.0)
++        ])
++
+         let title = UILabel()
+-        title.translatesAutoresizingMaskIntoConstraints = false
+-        title.text = "Chats"
++        title.text = "Wallet"
+         title.font = UIFont.systemFont(ofSize: 34.0, weight: .bold)
+         title.textColor = .label
+-        self.view.addSubview(title)
+-
+-        let search = UILabel()
+-        search.translatesAutoresizingMaskIntoConstraints = false
+-        search.text = "  Search"
+-        search.font = UIFont.systemFont(ofSize: 17.0)
+-        search.textColor = .secondaryLabel
+-        search.backgroundColor = UIColor.secondarySystemFill
+-        search.layer.cornerRadius = 10.0
+-        search.clipsToBounds = true
+-        self.view.addSubview(search)
+-
++        stack.addArrangedSubview(title)
++        stack.setCustomSpacing(22.0, after: title)
++
++        let card = UIView()
++        card.backgroundColor = UIColor(red: 0.10, green: 0.45, blue: 0.95, alpha: 1.0)
++        card.layer.cornerRadius = 18.0
++        let cardStack = UIStackView()
++        cardStack.axis = .vertical
++        cardStack.spacing = 6.0
++        cardStack.alignment = .leading
++        cardStack.translatesAutoresizingMaskIntoConstraints = false
++        card.addSubview(cardStack)
+         NSLayoutConstraint.activate([
+-            title.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor, constant: 16.0),
+-            title.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 10.0),
+-
+-            search.leadingAnchor.constraint(equalTo: self.view.leadingAnchor, constant: 12.0),
+-            search.trailingAnchor.constraint(equalTo: self.view.trailingAnchor, constant: -12.0),
+-            search.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 14.0),
+-            search.heightAnchor.constraint(equalToConstant: 36.0)
++            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20.0),
++            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20.0),
++            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 22.0),
++            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -22.0)
+         ])
++        let balanceLabel = UILabel()
++        balanceLabel.text = "Balance"
++        balanceLabel.font = UIFont.systemFont(ofSize: 16.0, weight: .medium)
++        balanceLabel.textColor = UIColor.white.withAlphaComponent(0.85)
++        let balanceAmount = UILabel()
++        balanceAmount.text = "$0.00"
++        balanceAmount.font = UIFont.systemFont(ofSize: 42.0, weight: .bold)
++        balanceAmount.textColor = .white
++        let currency = UILabel()
++        currency.text = "USD"
++        currency.font = UIFont.systemFont(ofSize: 15.0, weight: .medium)
++        currency.textColor = UIColor.white.withAlphaComponent(0.85)
++        cardStack.addArrangedSubview(balanceLabel)
++        cardStack.addArrangedSubview(balanceAmount)
++        cardStack.addArrangedSubview(currency)
++        stack.addArrangedSubview(card)
++        stack.setCustomSpacing(30.0, after: card)
++
++        let activity = UILabel()
++        activity.text = "Recent activity"
++        activity.font = UIFont.systemFont(ofSize: 22.0, weight: .bold)
++        activity.textColor = .label
++        stack.addArrangedSubview(activity)
++
++        let empty = UILabel()
++        empty.text = "No transactions yet."
++        empty.font = UIFont.systemFont(ofSize: 16.0)
++        empty.textColor = .secondaryLabel
++        stack.addArrangedSubview(empty)
+     }
+ }

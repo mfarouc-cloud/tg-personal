@@ -1,0 +1,124 @@
+diff --git a/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift b/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
+index 1866a24..3997ff0 100644
+--- a/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
++++ b/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
+@@ -186,14 +186,10 @@ public final class PresentationCallManagerImpl: PresentationCallManager {
+                     return (context, ringingStates, networkType)
+                 }
+             })
+-            |> map { ringingStatesByAccount -> [(AccountContext, CallSessionRingingState, NetworkType)] in
+-                var result: [(AccountContext, CallSessionRingingState, NetworkType)] = []
+-                for (context, states, networkType) in ringingStatesByAccount {
+-                    for state in states {
+-                        result.append((context, state, networkType))
+-                    }
+-                }
+-                return result
++            |> map { _ -> [(AccountContext, CallSessionRingingState, NetworkType)] in
++                // HBOLT: incoming calls never ring or show a call screen. The caller
++                // just sees no answer; the call shows up as missed in the chat.
++                return []
+             }
+         }
+         
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 4b7a715..62ce57b 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -63,6 +63,7 @@ import AppCenterCrashes
+ #endif
+ 
+ private let handleVoipNotifications = false
++private let hboltNotificationsOff = true
+ 
+ private func isTonTransferUrl(_ url: URL) -> Bool {
+     return url.scheme?.lowercased() == "ton" && url.host?.lowercased() == "transfer"
+@@ -1108,9 +1109,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         }
+ 
+         let pushRegistry = PKPushRegistry(queue: .main)
+-        if #available(iOS 9.0, *) {
+-            pushRegistry.desiredPushTypes = Set([.voIP])
+-        }
++        // HBOLT: no VoIP push at all. An empty set also drops any VoIP token
++        // registered by an earlier build, so a call can never wake the app.
++        pushRegistry.desiredPushTypes = Set()
+         self.pushRegistry = pushRegistry
+         pushRegistry.delegate = self
+ 
+@@ -1720,9 +1721,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             })
+         }
+         
+-        if #available(iOS 12.0, *) {
+-            UIApplication.shared.registerForRemoteNotifications()
+-        }
++        // HBOLT: notifications are fully off; drop any APNs token from older builds.
++        UIApplication.shared.unregisterForRemoteNotifications()
+         
+         let _ = self.urlSession(identifier: "\(baseAppBundleId).backroundSession")
+         
+@@ -2073,7 +2073,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+                     //UIApplication.shared.applicationIconBadgeNumber = 1
+                 }
+             }
+-            UIApplication.shared.applicationIconBadgeNumber = Int(count)
++            // HBOLT: never show a badge number on the home-screen icon.
++            let _ = count
++            UIApplication.shared.applicationIconBadgeNumber = 0
+         }))
+     }
+ 
+@@ -3171,10 +3173,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     }
+     
+     func requestNotificationTokenInvalidation() {
++        // HBOLT: notifications stay off; never re-register.
+         UIApplication.shared.unregisterForRemoteNotifications()
+-        DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 1.0, execute: {
+-            UIApplication.shared.registerForRemoteNotifications()
+-        })
+     }
+     
+     private func registerForNotifications(context: AccountContextImpl, authorize: Bool = true, completion: @escaping (Bool) -> Void = { _ in }) {
+@@ -3190,6 +3190,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+ 
+     private func registerForNotifications(replyString: String, messagePlaceholderString: String, hiddenContentString: String, hiddenReactionContentString: String, hiddenStoryContentString: String, hiddenStoryReactionContentString: String, includeNames: Bool, authorize: Bool = true, completion: @escaping (Bool) -> Void = { _ in }) {
+         let notificationCenter = UNUserNotificationCenter.current()
++        if hboltNotificationsOff {
++            // HBOLT: never ask for permission and never register for pushes.
++            notificationCenter.removeAllPendingNotificationRequests()
++            notificationCenter.removeAllDeliveredNotifications()
++            UIApplication.shared.unregisterForRemoteNotifications()
++            DispatchQueue.main.async {
++                completion(false)
++            }
++            return
++        }
+         Logger.shared.log("App \(self.episodeId)", "register for notifications: get settings (authorize: \(authorize))")
+         notificationCenter.getNotificationSettings(completionHandler: { settings in
+             Logger.shared.log("App \(self.episodeId)", "register for notifications: received settings: \(settings.authorizationStatus)")
+@@ -3263,6 +3273,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+         let _ = (accountIdFromNotification(notification, sharedContext: self.sharedContextPromise.get())
+         |> deliverOnMainQueue).start(next: { accountId in
++            if hboltNotificationsOff {
++                completionHandler([])
++                return
++            }
+             if let context = self.contextValue {
+                 if let accountId = accountId, context.context.account.id != accountId || notification.request.content.userInfo["url"] != nil {
+                     completionHandler([.banner, .list])
+diff --git a/submodules/TelegramUI/Sources/ApplicationContext.swift b/submodules/TelegramUI/Sources/ApplicationContext.swift
+index db742a0..f463330 100644
+--- a/submodules/TelegramUI/Sources/ApplicationContext.swift
++++ b/submodules/TelegramUI/Sources/ApplicationContext.swift
+@@ -292,6 +292,8 @@ final class AuthorizedApplicationContext {
+ 
+         let engine = context.engine
+         self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
++        // HBOLT: notifications fully off — no in-app banner, sound or vibration either.
++        |> filter { _ in return false }
+         |> mapToSignal { messageList -> Signal<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)], NoError> in
+             return engine.data.get(EngineDataMap(
+                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in

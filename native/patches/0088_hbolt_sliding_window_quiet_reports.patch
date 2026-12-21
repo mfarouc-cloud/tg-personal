@@ -1,0 +1,181 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index a8336ab..707a949 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -578,14 +578,21 @@ private final class HBOLTFetchWaiter {
+     let queue = Queue()
+     private let stallTimeout: Double
+     private let deadline: Double
++    // HBOLT 0088: a download that never even STARTED (stuck waiting for a slot) gives up after this
++    // time, so one stuck item can't hold its album for hours. Giving up loses nothing: the item goes to
++    // the next retry pass. A download that has started is still never cut off while it moves.
++    private let queuedDeadline: Double
++    private var everStarted = false
+     private let onDone: () -> Void
+     private var finished = false
+     private var queuedOnly = true
+     private var timer: SwiftSignalKit.Timer?
+ 
+-    init(stallTimeout: Double, hardLimit: Double, onDone: @escaping () -> Void) {
++    init(stallTimeout: Double, hardLimit: Double, queuedLimit: Double, onDone: @escaping () -> Void) {
+         self.stallTimeout = stallTimeout
+-        self.deadline = CFAbsoluteTimeGetCurrent() + hardLimit
++        let now = CFAbsoluteTimeGetCurrent()
++        self.deadline = now + hardLimit
++        self.queuedDeadline = now + queuedLimit
+         self.onDone = onDone
+     }
+ 
+@@ -608,7 +615,10 @@ private final class HBOLTFetchWaiter {
+         }
+         // Waiting for a free download slot is not a stall; only give up on a download that is
+         // actively fetching yet made no progress, or once the overall hard limit is reached.
+-        if self.queuedOnly && CFAbsoluteTimeGetCurrent() < self.deadline {
++        let now = CFAbsoluteTimeGetCurrent()
++        if self.queuedOnly && !self.everStarted && now >= self.queuedDeadline {
++            self.finish()
++        } else if self.queuedOnly && now < self.deadline {
+             self.arm()
+         } else {
+             self.finish()
+@@ -619,8 +629,11 @@ private final class HBOLTFetchWaiter {
+         switch status {
+         case .Local:
+             self.finish()
+-        case let .Fetching(isActive, _):
++        case let .Fetching(isActive, progress):
+             self.queuedOnly = !isActive
++            if isActive || progress > 0.0 {
++                self.everStarted = true
++            }
+             self.arm()
+         case .Remote, .Paused:
+             self.queuedOnly = true
+@@ -648,7 +661,7 @@ private final class HBOLTFetchWaiter {
+ /// Completes once `resource` is fully on disk, or once it is clear it will not get there: the fetch
+ /// ended without the data (access revoked / error), it made no progress for `stallTimeout` seconds
+ /// while actively downloading, or `hardLimit` passed. Never cuts off a big file that is still moving.
+-func hboltFetchUntilCached(account: Account, message: Message, media: Media, resource: MediaResource, contentType: MediaResourceUserContentType, stallTimeout: Double = 300.0, hardLimit: Double = 3.0 * 3600.0) -> Signal<Void, NoError> {
++func hboltFetchUntilCached(account: Account, message: Message, media: Media, resource: MediaResource, contentType: MediaResourceUserContentType, stallTimeout: Double = 300.0, hardLimit: Double = 3.0 * 3600.0, queuedLimit: Double = 20.0 * 60.0) -> Signal<Void, NoError> {
+     let mediaBox = account.postbox.mediaBox
+     if mediaBox.completedResourcePath(resource) != nil {
+         return .single(Void())
+@@ -657,7 +670,7 @@ func hboltFetchUntilCached(account: Account, message: Message, media: Media, res
+     |> ignoreValues
+     |> `catch` { _ -> Signal<Never, NoError> in .complete() }
+     return Signal<Void, NoError> { subscriber in
+-        let waiter = HBOLTFetchWaiter(stallTimeout: stallTimeout, hardLimit: hardLimit, onDone: {
++        let waiter = HBOLTFetchWaiter(stallTimeout: stallTimeout, hardLimit: hardLimit, queuedLimit: queuedLimit, onDone: {
+             subscriber.putNext(Void())
+             subscriber.putCompletion()
+         })
+@@ -1401,8 +1414,6 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+         if !session.state.sourceDrained {
+             let source = PeerId(session.state.sourcePeerId)
+             let sourceThreadId = session.state.threadId
+-            let chatIndex = session.state.sourcesTotal - session.state.remainingSources.count
+-            let sourcesTotal = session.state.sourcesTotal
+             return hboltCleanSaveDrain(account: account, fromPeerId: source, fromThreadId: sourceThreadId)
+             |> deliverOn(hboltBulkWorkQueue)
+             |> mapToSignal { messages -> Signal<Never, NoError> in
+@@ -1412,8 +1423,8 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 session.state.total = ids.count
+                 session.state.sourceDrained = true
+                 session.persist()
+-                return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect: chat \(chatIndex)/\(sourcesTotal) — \(ids.count) photo/video item(s) queued.")
+-                |> then(loop())
++                // HBOLT 0088: no per-chat note in Saved Messages; only the start and the final report.
++                return loop()
+             }
+         }
+         if session.state.pending.isEmpty {
+@@ -1429,9 +1440,8 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 session.state.retryPending = []
+                 session.state.passCount += 1
+                 session.persist()
+-                let pass = session.state.passCount
+-                return hboltReportToSaved(account: account, targetPeerId: nil, text: "🔁 Clean Save retry pass \(pass): re-trying \(stillFailed.count) item(s) until every one still on the source is saved.")
+-                |> then(loop())
++                // HBOLT 0088: retry passes run quietly; the final report says how it all ended.
++                return loop()
+             }
+             // The current source is finished. Fold its result into the grand totals.
+             // HBOLT 0082: split what did not save into "gone from the source" (the cloud no longer has it as
+@@ -1506,39 +1516,49 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+             return hboltReportToSaved(account: account, targetPeerId: nil, text: text)
+         }
+         let currentSource = PeerId(session.state.sourcePeerId)
+-        let windowSize = min(parallelAlbums * 10, session.state.pending.count)
+-        let windowIds = Array(session.state.pending.prefix(windowSize))
+-        var chunkSignals: [Signal<Void, NoError>] = []
+-        var start = 0
+-        while start < windowIds.count {
+-            let upper = min(start + 10, windowIds.count)
+-            let chunkIds = Array(windowIds[start ..< upper])
+-            let chunkIdSet = Set(chunkIds)
+-            // HBOLT 0081: record each album's outcome the moment THAT album finishes (on the work queue, so
+-            // concurrent albums never race on the state). Before, the queue only advanced after all 5
+-            // parallel albums were done, so a kill mid-window re-sent up to 50 items that had already
+-            // arrived (duplicates). Now only an album still in flight at the moment of the kill can repeat.
+-            chunkSignals.append(hboltCleanSaveChunk(account: account, sourcePeerId: currentSource, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds)
++        // HBOLT 0088: a SLIDING window. Up to `parallelAlbums` albums are in flight at once, and the moment
++        // one finishes its lane takes the next 10 queued items. Before, the next 5 albums only started
++        // after ALL 5 of the current window were done, so one slow or stuck item froze the whole run.
++        // Order of arrival is unchanged in spirit (front of the queue first; speed over strict order).
++        // `inFlight` is only touched on hboltBulkWorkQueue.
++        var inFlight = Set<Int32>()
++        func lane() -> Signal<Void, NoError> {
++            return Signal<Void, NoError>.single(Void())
+             |> deliverOn(hboltBulkWorkQueue)
+-            |> map { result -> Void in
+-                session.state.pending.removeAll(where: { chunkIdSet.contains($0) })
+-                session.state.retryPending.append(contentsOf: result.rejectedIds)
+-                session.state.goneIds.append(contentsOf: result.goneIds)
+-                session.persist()
+-                return Void()
+-            })
+-            start = upper
+-        }
+-        if chunkSignals.isEmpty {
+-            session.state.pending.removeFirst(windowSize)
+-            session.persist()
+-            return loop()
++            |> mapToSignal { _ -> Signal<Void, NoError> in
++                var chunkIds: [Int32] = []
++                for id in session.state.pending where !inFlight.contains(id) {
++                    chunkIds.append(id)
++                    if chunkIds.count == 10 {
++                        break
++                    }
++                }
++                if chunkIds.isEmpty {
++                    return .single(Void())
++                }
++                let chunkIdSet = Set(chunkIds)
++                inFlight.formUnion(chunkIdSet)
++                // HBOLT 0081: record each album's outcome the moment THAT album finishes, so only an album
++                // still in flight at the moment of a kill can ever repeat.
++                return hboltCleanSaveChunk(account: account, sourcePeerId: currentSource, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds)
++                |> take(1)
++                |> deliverOn(hboltBulkWorkQueue)
++                |> mapToSignal { result -> Signal<Void, NoError> in
++                    inFlight.subtract(chunkIdSet)
++                    session.state.pending.removeAll(where: { chunkIdSet.contains($0) })
++                    session.state.retryPending.append(contentsOf: result.rejectedIds)
++                    session.state.goneIds.append(contentsOf: result.goneIds)
++                    session.persist()
++                    return lane()
++                }
++            }
+         }
+-        return combineLatest(chunkSignals)
++        let laneCount = max(1, min(parallelAlbums, (session.state.pending.count + 9) / 10))
++        return combineLatest((0 ..< laneCount).map { _ in lane() })
+         |> take(1)
+         |> deliverOn(hboltBulkWorkQueue)
+         |> mapToSignal { _ -> Signal<Never, NoError> in
+-            // Every album of the window has already advanced the durable queue itself (above).
++            // Every lane has run out of queued items for this pass; the queue already advanced per album.
+             return loop()
+         }
+     }

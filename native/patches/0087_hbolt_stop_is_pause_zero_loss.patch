@@ -1,0 +1,195 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index 346d38d..a8336ab 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -869,21 +869,36 @@ public enum HBOLTCleanSave {
+         }
+     }
+ 
+-    /// HBOLT 0070: STOP — cancel the running Clean Save / Collect and clear its durable queue so Resume
+-    /// won't continue it. Items already saved stay saved; only the unfinished queue is dropped.
++    /// HBOLT 0070 / 0087: STOP = PAUSE. Cancel the running Clean Save / Collect but KEEP its durable queue,
++    /// so nothing that has not reached the target yet is lost: 🔄 Resume continues exactly where it stopped.
++    /// A stopped batch is never auto-resumed at app launch; only the manual Resume (or a new Clean Save /
++    /// Collect, which replaces it) touches it.
+     public static func stop(account: Account) {
+         hboltBulkWorkQueue.async {
+             let accountId = account.peerId.toInt64()
+             hboltCleanSaveLock.lock()
+             let existing = hboltCleanSaveActiveDisposables[accountId]
++            // Invalidate the running session first, so no late write from it can overwrite the paused queue.
++            hboltCleanSaveBumpGenerationLocked(accountId)
+             hboltCleanSaveLock.unlock()
+-            let hadQueue = HBOLTCleanSaveStore.load(accountId: accountId) != nil
+-            // Disposing triggers the run's afterDisposed (release + activity end). Then drop the queue.
++            // Disposing triggers the run's afterDisposed (release + activity end). The queue stays on disk.
+             existing?.dispose()
+-            HBOLTCleanSaveStore.clear(accountId: accountId)
+-            let text = (existing != nil || hadQueue)
+-                ? "⏹️ Clean Save stopped. The unfinished queue was cleared — Resume won't continue it. Anything already saved stays saved."
+-                : "⏹️ Nothing is running to stop."
++            var text = "⏹️ Nothing is running to stop."
++            if var state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork || state.awaitingManualRetry {
++                if !state.awaitingManualRetry {
++                    state.stoppedByUser = true
++                    HBOLTCleanSaveStore.save(state)
++                }
++                let queued = state.pending.count + state.retryPending.count
++                let chatsLeft = state.remainingSources.count + (state.sourceDrained ? 0 : 1)
++                var left = "\(queued) item(s) still queued"
++                if chatsLeft > 0 {
++                    left += ", plus \(chatsLeft) chat(s) not read yet"
++                }
++                text = "⏸️ Clean Save paused. Nothing was lost: \(left). Tap 🔄 Resume Clean Save to continue from where it stopped — it won't restart by itself. Anything already saved stays saved; an album that was mid-send at the moment of the stop may arrive once more on Resume."
++            } else if existing != nil {
++                text = "⏹️ Clean Save stopped. Nothing was left in its queue."
++            }
+             hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: text).start())
+         }
+     }
+@@ -908,6 +923,12 @@ private func hboltCleanSaveResumeForced(account: Account) {
+             loaded = nil
+         }
+     }
++    // HBOLT 0087: a batch paused by Stop continues here, from exactly where it stopped.
++    if var paused = loaded, paused.stoppedByUser {
++        paused.stoppedByUser = false
++        HBOLTCleanSaveStore.save(paused)
++        loaded = paused
++    }
+     guard let state = loaded, state.hasWork else {
+         // Always give the user a signal that the button did something.
+         hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Resume: no unfinished Clean Save to continue.").start())
+@@ -968,6 +989,9 @@ private struct HBOLTCleanSaveState: Codable {
+     var awaitingManualRetry: Bool
+     // This run is such a manual retry: the next chat's ids come from `failedLeftover`, not a fresh drain.
+     var retryFromLeftover: Bool
++    // HBOLT 0087: the user pressed Stop. The queue is kept (zero loss) for the manual Resume, but it is
++    // never auto-resumed at launch.
++    var stoppedByUser: Bool
+ 
+     init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0, sourceDrained: Bool = true) {
+         self.accountId = accountId
+@@ -992,12 +1016,13 @@ private struct HBOLTCleanSaveState: Codable {
+         self.failedLeftover = [:]
+         self.awaitingManualRetry = false
+         self.retryFromLeftover = false
++        self.stoppedByUser = false
+     }
+ 
+     // HBOLT 0066: tolerant decode so a queue saved by an older build (before these fields existed)
+     // still loads and resumes, instead of failing to decode and silently losing the whole batch.
+     enum CodingKeys: String, CodingKey {
+-        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained, goneIds, collectFailed, failedLeftover, awaitingManualRetry, retryFromLeftover
++        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained, goneIds, collectFailed, failedLeftover, awaitingManualRetry, retryFromLeftover, stoppedByUser
+     }
+ 
+     init(from decoder: Decoder) throws {
+@@ -1025,6 +1050,7 @@ private struct HBOLTCleanSaveState: Codable {
+         self.failedLeftover = (try c.decodeIfPresent([String: [Int32]].self, forKey: .failedLeftover)) ?? [:]
+         self.awaitingManualRetry = (try c.decodeIfPresent(Bool.self, forKey: .awaitingManualRetry)) ?? false
+         self.retryFromLeftover = (try c.decodeIfPresent(Bool.self, forKey: .retryFromLeftover)) ?? false
++        self.stoppedByUser = (try c.decodeIfPresent(Bool.self, forKey: .stoppedByUser)) ?? false
+     }
+ 
+     // HBOLT 0080: true while the batch still has work: queued items, items waiting for a retry pass, a
+@@ -1110,24 +1136,50 @@ private func hboltPrepareManualRetry(_ state: inout HBOLTCleanSaveState) -> Bool
+ private final class HBOLTCleanSaveSession {
+     let account: Account
+     var state: HBOLTCleanSaveState
++    // HBOLT 0087: the run generation this session belongs to. Stop (and any newer run) moves the
++    // generation on, and from then on this session never writes or clears the durable queue again.
++    private let generation: Int
+ 
+     init(account: Account, state: HBOLTCleanSaveState) {
+         self.account = account
+         self.state = state
++        self.generation = hboltCleanSaveCurrentGeneration(state.accountId)
++    }
++
++    private var isCurrent: Bool {
++        return hboltCleanSaveCurrentGeneration(self.state.accountId) == self.generation
+     }
+ 
+     func persist() {
++        guard self.isCurrent else {
++            return
++        }
+         HBOLTCleanSaveStore.save(self.state)
+     }
+ 
+     // Automatic normal-state restoration: clear the durable queue so nothing lingers.
+     func teardown() {
++        guard self.isCurrent else {
++            return
++        }
+         HBOLTCleanSaveStore.clear(accountId: self.state.accountId)
+     }
+ }
+ 
+ private let hboltCleanSaveLock = NSLock()
+ private var hboltCleanSaveActiveDisposables: [Int64: MetaDisposable] = [:]
++// HBOLT 0087: per-account run generation (guarded by hboltCleanSaveLock); see HBOLTCleanSaveSession.
++private var hboltCleanSaveGenerations: [Int64: Int] = [:]
++
++// Caller must hold hboltCleanSaveLock.
++private func hboltCleanSaveBumpGenerationLocked(_ accountId: Int64) {
++    hboltCleanSaveGenerations[accountId] = (hboltCleanSaveGenerations[accountId] ?? 0) + 1
++}
++
++private func hboltCleanSaveCurrentGeneration(_ accountId: Int64) -> Int {
++    hboltCleanSaveLock.lock(); defer { hboltCleanSaveLock.unlock() }
++    return hboltCleanSaveGenerations[accountId] ?? 0
++}
+ private let hboltCleanSaveRuns = DisposableSet()
+ 
+ // HBOLT 0067: a public "is any Clean Save run live" flag the app's background keep-alive can observe.
+@@ -1174,6 +1226,7 @@ private func hboltCleanSaveBeginFresh(_ accountId: Int64) -> MetaDisposable {
+     if let existing = hboltCleanSaveActiveDisposables[accountId] {
+         existing.dispose()
+     }
++    hboltCleanSaveBumpGenerationLocked(accountId)
+     let disposable = MetaDisposable()
+     hboltCleanSaveActiveDisposables[accountId] = disposable
+     hboltCleanSaveRuns.add(disposable)
+@@ -1186,6 +1239,7 @@ private func hboltCleanSaveBeginIfIdle(_ accountId: Int64) -> MetaDisposable? {
+     if hboltCleanSaveActiveDisposables[accountId] != nil {
+         return nil
+     }
++    hboltCleanSaveBumpGenerationLocked(accountId)
+     let disposable = MetaDisposable()
+     hboltCleanSaveActiveDisposables[accountId] = disposable
+     hboltCleanSaveRuns.add(disposable)
+@@ -1286,6 +1340,10 @@ private func hboltCleanSaveResume(account: Account) {
+         // HBOLT 0082: kept for a manual Resume (retry the failed items only); never auto-run at launch.
+         return
+     }
++    if let paused = HBOLTCleanSaveStore.load(accountId: accountId), paused.stoppedByUser {
++        // HBOLT 0087: paused by Stop; kept intact for the manual Resume, never auto-run at launch.
++        return
++    }
+     guard let state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork else {
+         HBOLTCleanSaveStore.clear(accountId: accountId)
+         return
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+index 142bb09..af7afe6 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+@@ -352,7 +352,7 @@ extension PeerInfoScreenNode {
+                     a(.default)
+                     self?.hboltCleanSaveAllStart()
+                 })))
+-                items.append(.action(ContextMenuActionItem(text: "🔄 Resume Clean Save (if stopped)", icon: { theme in
++                items.append(.action(ContextMenuActionItem(text: "🔄 Resume Clean Save (if paused)", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Resend"), color: theme.contextMenu.primaryColor)
+                 }, action: { [weak self] _, a in
+                     a(.default)
+@@ -364,7 +364,7 @@ extension PeerInfoScreenNode {
+                     a(.default)
+                     self?.hboltCollectStart()
+                 })))
+-                items.append(.action(ContextMenuActionItem(text: "⏹️ Stop Clean Save / Collect", icon: { theme in
++                items.append(.action(ContextMenuActionItem(text: "⏸️ Pause Clean Save / Collect (keeps the queue)", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Clear"), color: theme.contextMenu.primaryColor)
+                 }, action: { [weak self] _, a in
+                     a(.default)

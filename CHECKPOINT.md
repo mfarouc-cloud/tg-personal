@@ -14,6 +14,17 @@ wrapped as an iOS app with Capacitor 8 (SPM). Repo: `mfarouc-cloud/tg-personal`.
 
 Verified here: all 84 patches apply cleanly on the pinned commit. Not compiled (no Swift toolchain here) — compile happens in the final build.
 
+## Native patches 0084–0088 — round 2 of the Pay review (not built yet)
+| # | Change | Details | Files |
+|---|---|---|---|
+| 0084 | Notifications fully off, calls never ring, no badge | Never asks for notification permission; unregisters remote notifications (drops the APNs token from older builds); VoIP push off (`desiredPushTypes = []`, drops the VoIP token); badge forced to 0; no foreground banners; no in-app banner / sound / vibration; incoming calls are ignored (no ringing, no call screen; they show as missed in the chat) | `AppDelegate.swift`, `ApplicationContext.swift`, `PresentationCallManager.swift` |
+| 0085 | Stealth lock the moment the app stops being active | Also locks on `willResignActive` (home swipe, app switcher, Control Center, notification pull-down, system alerts), so the app-switcher snapshot shows the wallet decoy, never a chat; still 5 taps to open | `HBOLTStealthLock.swift` |
+| 0086 | Hide button no longer steals taps; hide cover looks like a wallet app | The dot moved into the status-bar strip just above the nav bar (same corner); the hide cover is now a generic wallet screen ($0.00 balance, empty activity), nothing Telegram-like | `HBOLTHideChats.swift` |
+| 0087 | Stop = pause, zero loss | Stop keeps the durable queue (`stoppedByUser`), Resume continues exactly where it stopped, never auto-resumed at launch; a run-generation guard stops a cancelled run from overwriting or clearing the paused queue; menu items renamed Pause / Resume | `HBOLTBulkForward.swift`, `PeerInfoScreenDisplayMediaGalleryContextMenu.swift` |
+| 0088 | One stuck item no longer freezes the run; fewer Saved Messages notes | Sliding window: 5 album lanes, each takes the next 10 items as soon as its album finishes; a download that never starts gives up after 20 min (item goes to the next retry pass, nothing lost); no per-chat / per-retry-pass notes, only the start and final reports | `HBOLTBulkForward.swift` |
+
+Topic check (round 2): every HBOLT send path (protected / albums / View Once rewrite, bulk, Sonic, Selected, Clean Save, Collect) passes the target topic and replies to its root; the plain forward opens the chosen topic (upstream). Verified here: all 89 patches apply cleanly on the pinned commit. Not compiled.
+
 ## Native patch 0061 — remove the online-gate regression + Clean Save to any chat
 The 0060 online-gate was a mistake: it waited for an exact `online` status, so it PAUSED in the background and got stuck for up to 15 min in the `updating` (syncing) state, needing an app restart to continue. Removed it — the run relies again on Telegram's own pending-message retry on reconnect (and the manual Resume button from 0060). Also: Clean Save now opens a **destination picker** — save to any chat you choose (pick yourself for Saved Messages), not only Saved Messages. `HBOLTBulkForward.swift` (state gains a target peer/thread; online-gate calls removed), `PeerInfoScreenMessageActions.swift` (picker).
 

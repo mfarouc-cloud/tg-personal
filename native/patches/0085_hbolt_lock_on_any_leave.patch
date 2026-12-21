@@ -1,0 +1,16 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+index 4064b27..7e8120d 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTStealthLock.swift
+@@ -27,6 +27,11 @@ public final class HBOLTStealthLock {
+                 return
+             }
+             self.activated = true
++            // HBOLT 0085: lock the moment the app stops being active (home swipe, app switcher,
++            // Control Center, notification pull-down, a call, a system alert), not only once it is
++            // fully in the background. The cover is up before iOS takes the app-switcher snapshot,
++            // so the switcher shows the wallet screen, never a real chat.
++            NotificationCenter.default.addObserver(self, selector: #selector(self.lockNow), name: UIApplication.willResignActiveNotification, object: nil)
+             NotificationCenter.default.addObserver(self, selector: #selector(self.lockNow), name: UIApplication.didEnterBackgroundNotification, object: nil)
+             self.presentCover()
+         }
