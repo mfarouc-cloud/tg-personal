@@ -1,0 +1,101 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index eb6fdb9..c9a6e91 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -206,7 +206,8 @@ private func hboltFilteredSortedMedia(_ messages: [Message], fromThreadId: Int64
+ // threadId) makes the send carry top_msg_id and lands every item in the chosen topic. nil target thread
+ // (Saved Messages / a normal group) is unaffected.
+ private func hboltTopicReply(toPeerId: PeerId, toThreadId: Int64?) -> EngineMessageReplySubject? {
+-    guard let toThreadId = toThreadId else {
++    // HBOLT 0079: General (thread 1) is the default topic and has no root message to reply to.
++    guard let toThreadId = toThreadId, toThreadId != 1 else {
+         return nil
+     }
+     return EngineMessageReplySubject(messageId: MessageId(peerId: toPeerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: toThreadId)), quote: nil, innerSubject: nil)
+diff --git a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+index 1689229..39945a0 100644
+--- a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+@@ -148,7 +148,15 @@ private func hboltDetachMediaIfCached(account: Account, media: Media) -> Media?
+ /// The single clean conversion: strip ALL forwarding provenance and rebuild the source message as a
+ /// brand-new standalone outgoing message, carrying the destination threadId (topic) and the shared
+ /// album groupingKey. Returns nil when the message has media that is not yet on disk.
+-private func hboltConvertForward(account: Account, message: Message, threadId: Int64?, attributes: [MessageAttribute], correlationId: Int64?, localGroupingKey: Int64?, viewOnce: Bool) -> EnqueueMessage? {
++private func hboltConvertForward(account: Account, toPeerId: PeerId, message: Message, threadId: Int64?, attributes: [MessageAttribute], correlationId: Int64?, localGroupingKey: Int64?, viewOnce: Bool) -> EnqueueMessage? {
++    // HBOLT 0079: a rewritten forward is a NEW message, and the server only carries a forum topic for a new
++    // album (sendMultiMedia) inside `reply_to` (top_msg_id). With no reply, albums landed in "General"
++    // instead of the chosen topic. Reply to the topic's root message (id == threadId), exactly as upstream
++    // Telegram does when it converts a forward into a copy. General (1) needs nothing: it is the default.
++    var topicReply: EngineMessageReplySubject?
++    if let threadId = threadId, threadId != 1 {
++        topicReply = EngineMessageReplySubject(messageId: MessageId(peerId: toPeerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId)), quote: nil, innerSubject: nil)
++    }
+     var outAttributes: [MessageAttribute] = attributes.filter { attr in
+         !(attr is SourceReferenceMessageAttribute)
+             && !(attr is ForwardCountMessageAttribute)
+@@ -166,17 +174,17 @@ private func hboltConvertForward(account: Account, message: Message, threadId: I
+         // HBOLT 0052: source chat not protected → point at the media already on Telegram's servers.
+         // Instant, needs nothing on disk, and still a brand-new message (albums / view-once work).
+         if !HBOLTSettings.isProtected(message.id.peerId.toInt64()) {
+-            return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: threadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
++            return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: .message(message: MessageReference(message), media: media), threadId: threadId, replyToMessageId: topicReply, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
+         }
+         guard let detached = hboltDetachMediaIfCached(account: account, media: media) else {
+             return nil
+         }
+-        return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: .standalone(media: detached), threadId: threadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
++        return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: .standalone(media: detached), threadId: threadId, replyToMessageId: topicReply, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
+     } else {
+         if message.text.isEmpty {
+             return nil
+         }
+-        return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: nil, threadId: threadId, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
++        return .message(text: message.text, attributes: outAttributes, inlineStickers: [:], mediaReference: nil, threadId: threadId, replyToMessageId: topicReply, replyToStoryId: nil, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
+     }
+ }
+ 
+@@ -215,7 +223,7 @@ private func hboltDownloadThenSendGroup(account: Account, peerId: PeerId, items:
+         let keepKey = ready.count >= 2
+         var converted: [EnqueueMessage] = []
+         for item in ready {
+-            if let message = hboltConvertForward(account: account, message: item.message, threadId: item.threadId, attributes: item.attributes, correlationId: item.correlationId, localGroupingKey: keepKey ? item.localGroupingKey : nil, viewOnce: item.viewOnce) {
++            if let message = hboltConvertForward(account: account, toPeerId: peerId, message: item.message, threadId: item.threadId, attributes: item.attributes, correlationId: item.correlationId, localGroupingKey: keepKey ? item.localGroupingKey : nil, viewOnce: item.viewOnce) {
+                 converted.append(message)
+             }
+         }
+@@ -324,7 +332,7 @@ func hboltRewriteProtectedForwards(account: Account, peerId: PeerId, messages: [
+             let deferred = HBOLTDeferredForward(message: message, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: localGroupingKey)
+             if let groupId = message.groupingKey {
+                 if groupFullyCached[groupId] == true {
+-                    if let converted = hboltConvertForward(account: account, message: message, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: localGroupingKey, viewOnce: false) {
++                    if let converted = hboltConvertForward(account: account, toPeerId: peerId, message: message, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: localGroupingKey, viewOnce: false) {
+                         result.append(converted)
+                     }
+                 } else if let unitIndex = unitIndexForGroup[groupId] {
+@@ -334,7 +342,7 @@ func hboltRewriteProtectedForwards(account: Account, peerId: PeerId, messages: [
+                     deferredUnits.append([deferred])
+                 }
+             } else {
+-                if let converted = hboltConvertForward(account: account, message: message, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: nil, viewOnce: false) {
++                if let converted = hboltConvertForward(account: account, toPeerId: peerId, message: message, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: nil, viewOnce: false) {
+                     result.append(converted)
+                 } else {
+                     deferredUnits.append([deferred])
+@@ -416,7 +424,7 @@ func hboltRewriteGroupAlbums(account: Account, peerId: PeerId, messages: [Enqueu
+         var converted: [Int: EnqueueMessage] = [:]
+         for (index, item) in messages.enumerated() {
+             if let key = keyForIndex[index], case let .forward(_, threadId, _, attributes, correlationId) = item, let source = sources[index] {
+-                if let c = hboltConvertForward(account: account, message: source, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: key, viewOnce: false) {
++                if let c = hboltConvertForward(account: account, toPeerId: peerId, message: source, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: key, viewOnce: false) {
+                     converted[index] = c
+                     unitOk[key] = unitOk[key] ?? true
+                 } else {
+@@ -473,7 +481,7 @@ func hboltRewriteViewOnce(account: Account, peerId: PeerId, messages: [EnqueueMe
+         var deferredUnits: [[HBOLTDeferredForward]] = []
+         for (index, item) in messages.enumerated() {
+             if case let .forward(_, threadId, _, attributes, correlationId) = item, let source = sources[index], hboltIsSingleVisualMedia(source) {
+-                if let converted = hboltConvertForward(account: account, message: source, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: nil, viewOnce: true) {
++                if let converted = hboltConvertForward(account: account, toPeerId: peerId, message: source, threadId: threadId, attributes: attributes, correlationId: correlationId, localGroupingKey: nil, viewOnce: true) {
+                     result.append(converted)
+                 } else {
+                     // HBOLT 0052: not on disk yet → download, then send as view-once (was: sent as a

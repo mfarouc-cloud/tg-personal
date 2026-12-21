@@ -1,0 +1,70 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+index a543274..ff1050c 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTBackgroundKeepAlive.swift
+@@ -15,6 +15,10 @@ public final class HBOLTBackgroundKeepAlive {
+     private let lock = NSLock()
+     private var refCount = 0
+     private var player: AVAudioPlayer?
++    // HBOLT 0083: whether WE activated the audio session (so stop() never deactivates someone else's), and
++    // whether a re-check is already scheduled while the audio is busy with a call / recording.
++    private var didActivateSession = false
++    private var retryScheduled = false
+ 
+     private init() {
+         // HBOLT 0072: recover the keep-alive if another app's audio (a call, a video, music starting)
+@@ -26,12 +30,40 @@ public final class HBOLTBackgroundKeepAlive {
+         center.addObserver(self, selector: #selector(self.handleMediaReset), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+     }
+ 
++    // HBOLT 0083: the audio session is in use by a call (Telegram or phone, both run in play-and-record) or
++    // by a voice/video-message recording. Switching it to .playback then would cut the microphone, so the
++    // keep-alive must not touch it at those moments.
++    private func audioBusyWithCallOrRecording() -> Bool {
++        let category = AVAudioSession.sharedInstance().category
++        return category == .playAndRecord || category == .record
++    }
++
++    // While the audio is busy, check again shortly instead of taking it over (main thread only).
++    private func scheduleRetry() {
++        if self.retryScheduled {
++            return
++        }
++        self.retryScheduled = true
++        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
++            guard let self = self else {
++                return
++            }
++            self.retryScheduled = false
++            self.resumeIfActive()
++        }
++    }
++
+     // Must run on the main thread. Activates the session and (re)starts the silent loop.
+     private func activatePlayer() {
++        if self.audioBusyWithCallOrRecording() {
++            self.scheduleRetry()
++            return
++        }
+         do {
+             let session = AVAudioSession.sharedInstance()
+             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+             try session.setActive(true)
++            self.didActivateSession = true
+             if self.player == nil {
+                 let player = try AVAudioPlayer(data: HBOLTBackgroundKeepAlive.silentWavData())
+                 player.numberOfLoops = -1
+@@ -122,7 +154,12 @@ public final class HBOLTBackgroundKeepAlive {
+                 return
+             }
+             self.player?.stop()
+-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
++            // HBOLT 0083: only give back a session we activated, and never in the middle of a call or a
++            // recording (deactivating then cuts the call audio / microphone).
++            if self.didActivateSession && !self.audioBusyWithCallOrRecording() {
++                try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
++            }
++            self.didActivateSession = false
+         }
+         if Thread.isMainThread {
+             deactivate()

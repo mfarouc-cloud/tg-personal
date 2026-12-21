@@ -3,6 +3,17 @@
 Personal Telegram client: TypeScript + Vite + teleproto (MTProto over WebSocket),
 wrapped as an iOS app with Capacitor 8 (SPM). Repo: `mfarouc-cloud/tg-personal`.
 
+## Native patches 0079–0083 — fixes from the Pay code review (not built yet)
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 0079 | Forwarding to a forum TOPIC landed in "General" whenever HBOLT rewrote the forward (protected source, albums-of-10 regroup, View Once): the rewritten album had no `reply_to`, and the server only carries the topic (top_msg_id) there | Rewritten forwards reply to the topic's root message, like upstream does for copies; General (1) is left alone (also in `hboltTopicReply`) | `HBOLTProtectedForward.swift`, `HBOLTBulkForward.swift` |
+| 0080 | Collect lost every remaining chat if the app was killed while the next chat was being drained (the empty queue was treated as finished and wiped) | `sourceDrained` flag persisted before each drain; the loop drains the current chat itself; resume checks `hasWork` (queued, retry, undrained, remaining chats) | `HBOLTBulkForward.swift` |
+| 0081 | A kill mid-window re-sent up to 50 already-delivered items (the queue advanced only after all 5 parallel albums) | Each album advances the durable queue the moment it finishes (serialized on the work queue); only an album in flight at the kill can repeat | `HBOLTBulkForward.swift` |
+| 0082 | Final report called every unsaved item "deleted on the source", including real transfer failures | Split into "gone from the source" (the cloud no longer has it as a photo/video) vs "failed to transfer"; failed ids are kept per chat and a manual 🔄 Resume retries only those (never auto-run at launch) | `HBOLTBulkForward.swift` |
+| 0083 | The background keep-alive switched the audio session to playback / deactivated it during a call or a recording (could cut the microphone) | Never touches the session while it is in play-and-record / record (re-checks every 5 s); only deactivates a session it activated itself | `HBOLTBackgroundKeepAlive.swift` |
+
+Verified here: all 84 patches apply cleanly on the pinned commit. Not compiled (no Swift toolchain here) — compile happens in the final build.
+
 ## Native patch 0061 — remove the online-gate regression + Clean Save to any chat
 The 0060 online-gate was a mistake: it waited for an exact `online` status, so it PAUSED in the background and got stuck for up to 15 min in the `updating` (syncing) state, needing an app restart to continue. Removed it — the run relies again on Telegram's own pending-message retry on reconnect (and the manual Resume button from 0060). Also: Clean Save now opens a **destination picker** — save to any chat you choose (pick yourself for Saved Messages), not only Saved Messages. `HBOLTBulkForward.swift` (state gains a target peer/thread; online-gate calls removed), `PeerInfoScreenMessageActions.swift` (picker).
 

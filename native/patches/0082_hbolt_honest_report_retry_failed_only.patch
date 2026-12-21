@@ -1,0 +1,299 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index f581124..346d38d 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -896,7 +896,19 @@ public enum HBOLTCleanSave {
+ 
+ private func hboltCleanSaveResumeForced(account: Account) {
+     let accountId = account.peerId.toInt64()
+-    guard let state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork else {
++    var loaded = HBOLTCleanSaveStore.load(accountId: accountId)
++    // HBOLT 0082: a run that ended with real transfer failures is kept for this manual Resume, which now
++    // retries only those failed items.
++    if var finished = loaded, finished.awaitingManualRetry {
++        if hboltPrepareManualRetry(&finished) {
++            HBOLTCleanSaveStore.save(finished)
++            loaded = finished
++        } else {
++            HBOLTCleanSaveStore.clear(accountId: accountId)
++            loaded = nil
++        }
++    }
++    guard let state = loaded, state.hasWork else {
+         // Always give the user a signal that the button did something.
+         hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Resume: no unfinished Clean Save to continue.").start())
+         return
+@@ -944,6 +956,18 @@ private struct HBOLTCleanSaveState: Codable {
+     // Persisted BEFORE the drain starts, so a kill during a long drain resumes by draining this same chat
+     // again instead of treating the empty queue as "finished" and losing every remaining chat.
+     var sourceDrained: Bool
++    // HBOLT 0082: honest accounting. `goneIds` = items of the current source that the cloud says no longer
++    // exist (deleted, or no longer a photo/video) — those can never be saved. Everything else that still
++    // failed is a real transfer failure (network / download / server): counted in `collectFailed` and kept
++    // per source in `failedLeftover`, so Resume can retry ONLY those, instead of calling them "deleted".
++    var goneIds: [Int32]
++    var collectFailed: Int
++    var failedLeftover: [String: [Int32]]
++    // The run finished with real failures; Resume (manual) retries just `failedLeftover`. Not auto-resumed at
++    // launch, so a permanently failing item can't loop on every app start.
++    var awaitingManualRetry: Bool
++    // This run is such a manual retry: the next chat's ids come from `failedLeftover`, not a fresh drain.
++    var retryFromLeftover: Bool
+ 
+     init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0, sourceDrained: Bool = true) {
+         self.accountId = accountId
+@@ -963,12 +987,17 @@ private struct HBOLTCleanSaveState: Codable {
+         self.collectVerified = collectVerified
+         self.collectUnavailable = collectUnavailable
+         self.sourceDrained = sourceDrained
++        self.goneIds = []
++        self.collectFailed = 0
++        self.failedLeftover = [:]
++        self.awaitingManualRetry = false
++        self.retryFromLeftover = false
+     }
+ 
+     // HBOLT 0066: tolerant decode so a queue saved by an older build (before these fields existed)
+     // still loads and resumes, instead of failing to decode and silently losing the whole batch.
+     enum CodingKeys: String, CodingKey {
+-        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained
++        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained, goneIds, collectFailed, failedLeftover, awaitingManualRetry, retryFromLeftover
+     }
+ 
+     init(from decoder: Decoder) throws {
+@@ -991,6 +1020,11 @@ private struct HBOLTCleanSaveState: Codable {
+         self.collectVerified = (try c.decodeIfPresent(Int.self, forKey: .collectVerified)) ?? 0
+         self.collectUnavailable = (try c.decodeIfPresent(Int.self, forKey: .collectUnavailable)) ?? 0
+         self.sourceDrained = (try c.decodeIfPresent(Bool.self, forKey: .sourceDrained)) ?? true
++        self.goneIds = (try c.decodeIfPresent([Int32].self, forKey: .goneIds)) ?? []
++        self.collectFailed = (try c.decodeIfPresent(Int.self, forKey: .collectFailed)) ?? 0
++        self.failedLeftover = (try c.decodeIfPresent([String: [Int32]].self, forKey: .failedLeftover)) ?? [:]
++        self.awaitingManualRetry = (try c.decodeIfPresent(Bool.self, forKey: .awaitingManualRetry)) ?? false
++        self.retryFromLeftover = (try c.decodeIfPresent(Bool.self, forKey: .retryFromLeftover)) ?? false
+     }
+ 
+     // HBOLT 0080: true while the batch still has work: queued items, items waiting for a retry pass, a
+@@ -1040,10 +1074,37 @@ private enum HBOLTCleanSaveStore {
+         guard let url = url(accountId: accountId), let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(HBOLTCleanSaveState.self, from: data) else {
+             return false
+         }
+-        return state.hasWork
++        return state.hasWork || state.awaitingManualRetry
+     }
+ }
+ 
++// HBOLT 0082: turn a finished run's real failures into a fresh run that retries ONLY those items, chat by
++// chat, without re-draining anything. Returns false when there is nothing to retry.
++private func hboltPrepareManualRetry(_ state: inout HBOLTCleanSaveState) -> Bool {
++    let sources = state.failedLeftover.keys.compactMap { Int64($0) }.sorted()
++    guard let first = sources.first else {
++        return false
++    }
++    let ids = state.failedLeftover.removeValue(forKey: String(first)) ?? []
++    state.awaitingManualRetry = false
++    state.retryFromLeftover = true
++    state.sourcePeerId = first
++    state.threadId = nil
++    state.pending = ids
++    state.retryPending = []
++    state.goneIds = []
++    state.passCount = 0
++    state.lastFailedCount = -1
++    state.total = ids.count
++    state.sourceDrained = true
++    state.remainingSources = Array(sources.dropFirst())
++    state.sourcesTotal = sources.count
++    state.collectVerified = 0
++    state.collectUnavailable = 0
++    state.collectFailed = 0
++    return true
++}
++
+ // The scoped bypass session: owns the durable state and the background keep-alive for exactly one
+ // batch. One run per account at a time (a second trigger while one is live is ignored).
+ private final class HBOLTCleanSaveSession {
+@@ -1221,6 +1282,10 @@ private func hboltCollectStartRun(account: Account, fromPeerIds: [PeerId], toPee
+ 
+ private func hboltCleanSaveResume(account: Account) {
+     let accountId = account.peerId.toInt64()
++    if let finished = HBOLTCleanSaveStore.load(accountId: accountId), finished.awaitingManualRetry {
++        // HBOLT 0082: kept for a manual Resume (retry the failed items only); never auto-run at launch.
++        return
++    }
+     guard let state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork else {
+         HBOLTCleanSaveStore.clear(accountId: accountId)
+         return
+@@ -1311,10 +1376,19 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 |> then(loop())
+             }
+             // The current source is finished. Fold its result into the grand totals.
+-            let sourceRemaining = stillFailed.count
+-            let sourceVerified = max(0, session.state.total - sourceRemaining)
++            // HBOLT 0082: split what did not save into "gone from the source" (the cloud no longer has it as
++            // a photo/video — can never be saved) and real transfer failures (kept for a manual retry).
++            let goneSet = Set(session.state.goneIds)
++            let goneItems = stillFailed.filter { goneSet.contains($0) }
++            let failedItems = stillFailed.filter { !goneSet.contains($0) }
++            let sourceVerified = max(0, session.state.total - stillFailed.count)
+             session.state.collectVerified += sourceVerified
+-            session.state.collectUnavailable += sourceRemaining
++            session.state.collectUnavailable += goneItems.count
++            session.state.collectFailed += failedItems.count
++            if !failedItems.isEmpty {
++                session.state.failedLeftover[String(session.state.sourcePeerId)] = failedItems.sorted()
++            }
++            session.state.goneIds = []
+ 
+             // HBOLT 0068: more chats to collect? Drain the next one into the SAME target and keep going.
+             // Each chat gets the full album/parallel/retry/zero-loss treatment; the durable queue carries
+@@ -1328,24 +1402,48 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 session.state.passCount = 0
+                 session.state.lastFailedCount = -1
+                 session.state.total = 0
+-                session.state.sourceDrained = false
++                if session.state.retryFromLeftover {
++                    // HBOLT 0082: manual retry — this chat's failed ids are already known; no drain.
++                    let retryIds = session.state.failedLeftover.removeValue(forKey: String(nextSource)) ?? []
++                    session.state.pending = retryIds
++                    session.state.total = retryIds.count
++                    session.state.sourceDrained = true
++                } else {
++                    session.state.sourceDrained = false
++                }
+                 session.persist()
+                 return loop()
+             }
+ 
+             // Every chat is done. Report the grand total across all of them.
+-            session.teardown()
+-            let totalDrained = session.state.collectVerified + session.state.collectUnavailable
+             let verified = session.state.collectVerified
+             let unavailable = session.state.collectUnavailable
++            let failedTotal = session.state.collectFailed
++            let totalDrained = verified + unavailable + failedTotal
++            let isRetry = session.state.retryFromLeftover
+             var text: String
+-            if session.state.sourcesTotal > 1 {
++            if isRetry {
++                text = "🔁 Retry done.\n✅ Saved: \(verified) of \(totalDrained) previously failed item(s)."
++            } else if session.state.sourcesTotal > 1 {
+                 text = "📦 Collect done.\n✅ Saved: \(verified) of \(totalDrained) item(s) from \(session.state.sourcesTotal) chats."
+             } else {
+                 text = "🫧 Clean Save done.\n✅ Saved: \(verified) of \(totalDrained)."
+             }
+             if unavailable > 0 {
+-                text += "\nℹ️ \(unavailable) item(s) are no longer available on the source (deleted) — nothing was dropped on our side."
++                text += "\nℹ️ \(unavailable) item(s) no longer exist on the source (deleted, or no longer a photo/video), so they can't be saved."
++            }
++            if failedTotal > 0 && !session.state.failedLeftover.isEmpty {
++                // HBOLT 0082: keep ONLY the failed items so a manual Resume retries just those.
++                text += "\n⚠️ \(failedTotal) item(s) failed to transfer (network / download / server problem). Tap 🔄 Resume Clean Save to retry only those."
++                session.state.awaitingManualRetry = true
++                session.state.retryFromLeftover = false
++                session.state.pending = []
++                session.state.retryPending = []
++                session.state.remainingSources = []
++                session.state.sourceDrained = true
++                session.persist()
++            } else {
++                session.teardown()
+             }
+             return hboltReportToSaved(account: account, targetPeerId: nil, text: text)
+         }
+@@ -1367,6 +1465,7 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+             |> map { result -> Void in
+                 session.state.pending.removeAll(where: { chunkIdSet.contains($0) })
+                 session.state.retryPending.append(contentsOf: result.rejectedIds)
++                session.state.goneIds.append(contentsOf: result.goneIds)
+                 session.persist()
+                 return Void()
+             })
+@@ -1422,7 +1521,7 @@ private func hboltCleanSaveNeedsReupload(_ message: Message) -> Bool {
+ // Process one <=10-item chunk. Returns how many ended up actually present in Saved Messages
+ // (verified) vs refused by the server (rejected), and whether the server rejected anything on the
+ // fast reference path (drives backoff).
+-private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerId: PeerId, toThreadId: Int64?, ids: [Int32]) -> Signal<(rejectedIds: [Int32], serverRejected: Bool), NoError> {
++private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerId: PeerId, toThreadId: Int64?, ids: [Int32]) -> Signal<(rejectedIds: [Int32], goneIds: [Int32]), NoError> {
+     let messageIds = ids.map { MessageId(peerId: sourcePeerId, namespace: Namespaces.Message.Cloud, id: $0) }
+     // HBOLT 0059: re-fetch the chunk's messages FRESH from the cloud so their file references are
+     // valid. This makes the by-reference (no-download) album send reliable instead of failing on
+@@ -1431,27 +1530,51 @@ private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerI
+     let localLoad: Signal<[Message], NoError> = account.postbox.transaction { transaction -> [Message] in
+         return messageIds.compactMap { transaction.getMessage($0) }
+     }
+-    let fetched: Signal<[Message], NoError> = _internal_getMessagesLoadIfNecessary(messageIds, postbox: account.postbox, network: account.network, accountPeerId: account.peerId, strategy: .cloud(skipLocal: true))
+-    |> mapToSignal { result -> Signal<[Message], GetMessagesError> in
++    // HBOLT 0082: also remember which ids the CLOUD answered with as a real photo/video (nil when the cloud
++    // fetch itself failed). An id the cloud answered for but without such media is gone from the source.
++    func isSaveable(_ message: Message) -> Bool {
++        return message.media.contains(where: { $0 is TelegramMediaImage || (($0 as? TelegramMediaFile)?.isVideo ?? false) })
++    }
++    let fetched: Signal<[Message]?, NoError> = _internal_getMessagesLoadIfNecessary(messageIds, postbox: account.postbox, network: account.network, accountPeerId: account.peerId, strategy: .cloud(skipLocal: true))
++    |> mapToSignal { result -> Signal<[Message]?, GetMessagesError> in
+         if case let .result(messages) = result {
+             return .single(messages)
+         }
+         return .complete()
+     }
+     |> take(1)
+-    |> `catch` { _ -> Signal<[Message], NoError> in return .single([]) }
++    |> `catch` { _ -> Signal<[Message]?, NoError> in return .single(nil) }
++    let localWithoutCloud: Signal<([Message], Set<Int32>?), NoError> = localLoad
++    |> map { local -> ([Message], Set<Int32>?) in
++        return (local, nil)
++    }
+     return fetched
+-    |> mapToSignal { f -> Signal<[Message], NoError> in
+-        return f.isEmpty ? localLoad : .single(f)
++    |> mapToSignal { f -> Signal<([Message], Set<Int32>?), NoError> in
++        guard let f = f else {
++            return localWithoutCloud
++        }
++        let cloudValid = Set(f.filter(isSaveable).map { $0.id.id })
++        if f.isEmpty {
++            return localLoad
++            |> map { local -> ([Message], Set<Int32>?) in
++                return (local, cloudValid)
++            }
++        }
++        return .single((f, cloudValid))
+     }
+-    |> timeout(90.0, queue: hboltBulkWorkQueue, alternate: localLoad)
+-    |> mapToSignal { messages -> Signal<(rejectedIds: [Int32], serverRejected: Bool), NoError> in
+-        let valid = messages.filter { message in
+-            message.media.contains(where: { $0 is TelegramMediaImage || (($0 as? TelegramMediaFile)?.isVideo ?? false) })
++    |> timeout(90.0, queue: hboltBulkWorkQueue, alternate: localWithoutCloud)
++    |> mapToSignal { loaded -> Signal<(rejectedIds: [Int32], goneIds: [Int32]), NoError> in
++        let (messages, cloudValid) = loaded
++        func goneOnly(_ rejected: [Int32]) -> [Int32] {
++            guard let cloudValid = cloudValid else {
++                return []
++            }
++            return rejected.filter { !cloudValid.contains($0) }
+         }
++        let valid = messages.filter(isSaveable)
+         if valid.isEmpty {
+             // Nothing loadable right now (evicted / transient): re-queue them all for a later pass.
+-            return .single((rejectedIds: ids, serverRejected: false))
++            return .single((rejectedIds: ids, goneIds: goneOnly(ids)))
+         }
+         let validIds = Set(valid.map { $0.id.id })
+         let missingIds = ids.filter { !validIds.contains($0) }
+@@ -1473,7 +1596,7 @@ private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerI
+             }
+         }
+         return withRetry(valid, attempt: 0)
+-        |> map { finallyFailed -> (rejectedIds: [Int32], serverRejected: Bool) in
++        |> map { finallyFailed -> (rejectedIds: [Int32], goneIds: [Int32]) in
+             // HBOLT 0062: free this chunk's downloaded media from the cache as soon as it is sent.
+             let resourceIds = valid.compactMap { hboltSonicResourceId($0) }
+             if !resourceIds.isEmpty {
+@@ -1482,7 +1605,7 @@ private func hboltCleanSaveChunk(account: Account, sourcePeerId: PeerId, toPeerI
+             // HBOLT 0064: anything not saved (missing now + failed after retries) is returned so it can
+             // be re-queued for another whole-queue pass — never silently dropped.
+             let rejectedIds = missingIds + finallyFailed.map { $0.id.id }
+-            return (rejectedIds: rejectedIds, serverRejected: !rejectedIds.isEmpty)
++            return (rejectedIds: rejectedIds, goneIds: goneOnly(rejectedIds))
+         }
+     }
+ }

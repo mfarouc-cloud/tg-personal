@@ -1,0 +1,149 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index c9a6e91..bbad402 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -896,7 +896,7 @@ public enum HBOLTCleanSave {
+ 
+ private func hboltCleanSaveResumeForced(account: Account) {
+     let accountId = account.peerId.toInt64()
+-    guard let state = HBOLTCleanSaveStore.load(accountId: accountId), !(state.pending.isEmpty && state.retryPending.isEmpty) else {
++    guard let state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork else {
+         // Always give the user a signal that the button did something.
+         hboltCleanSaveRuns.add(hboltReportToSaved(account: account, targetPeerId: nil, text: "🔄 Resume: no unfinished Clean Save to continue.").start())
+         return
+@@ -940,8 +940,12 @@ private struct HBOLTCleanSaveState: Codable {
+     var sourcesTotal: Int
+     var collectVerified: Int
+     var collectUnavailable: Int
++    // HBOLT 0080: false while the current source still has to be drained (its ids are not queued yet).
++    // Persisted BEFORE the drain starts, so a kill during a long drain resumes by draining this same chat
++    // again instead of treating the empty queue as "finished" and losing every remaining chat.
++    var sourceDrained: Bool
+ 
+-    init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0) {
++    init(accountId: Int64, sourcePeerId: Int64, threadId: Int64?, targetPeerId: Int64, targetThreadId: Int64?, pending: [Int32], retryPending: [Int32], passCount: Int, lastFailedCount: Int, verified: Int, rejected: Int, total: Int, remainingSources: [Int64] = [], sourcesTotal: Int = 1, collectVerified: Int = 0, collectUnavailable: Int = 0, sourceDrained: Bool = true) {
+         self.accountId = accountId
+         self.sourcePeerId = sourcePeerId
+         self.threadId = threadId
+@@ -958,12 +962,13 @@ private struct HBOLTCleanSaveState: Codable {
+         self.sourcesTotal = sourcesTotal
+         self.collectVerified = collectVerified
+         self.collectUnavailable = collectUnavailable
++        self.sourceDrained = sourceDrained
+     }
+ 
+     // HBOLT 0066: tolerant decode so a queue saved by an older build (before these fields existed)
+     // still loads and resumes, instead of failing to decode and silently losing the whole batch.
+     enum CodingKeys: String, CodingKey {
+-        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable
++        case accountId, sourcePeerId, threadId, targetPeerId, targetThreadId, pending, retryPending, passCount, lastFailedCount, verified, rejected, total, remainingSources, sourcesTotal, collectVerified, collectUnavailable, sourceDrained
+     }
+ 
+     init(from decoder: Decoder) throws {
+@@ -985,6 +990,14 @@ private struct HBOLTCleanSaveState: Codable {
+         self.sourcesTotal = (try c.decodeIfPresent(Int.self, forKey: .sourcesTotal)) ?? 1
+         self.collectVerified = (try c.decodeIfPresent(Int.self, forKey: .collectVerified)) ?? 0
+         self.collectUnavailable = (try c.decodeIfPresent(Int.self, forKey: .collectUnavailable)) ?? 0
++        self.sourceDrained = (try c.decodeIfPresent(Bool.self, forKey: .sourceDrained)) ?? true
++    }
++
++    // HBOLT 0080: true while the batch still has work: queued items, items waiting for a retry pass, a
++    // source not drained yet, or more chats to collect. The old checks looked only at the queued items,
++    // so a Collect stopped between two chats was wiped as "finished".
++    var hasWork: Bool {
++        return !self.pending.isEmpty || !self.retryPending.isEmpty || !self.sourceDrained || !self.remainingSources.isEmpty
+     }
+ }
+ 
+@@ -1027,7 +1040,7 @@ private enum HBOLTCleanSaveStore {
+         guard let url = url(accountId: accountId), let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(HBOLTCleanSaveState.self, from: data) else {
+             return false
+         }
+-        return !state.pending.isEmpty
++        return state.hasWork
+     }
+ }
+ 
+@@ -1191,17 +1204,14 @@ private func hboltCollectStartRun(account: Account, fromPeerIds: [PeerId], toPee
+     }
+     let rest = Array(sources.dropFirst())
+     let sourcesTotal = sources.count
+-    let work: Signal<Never, NoError> = hboltCleanSaveDrain(account: account, fromPeerId: PeerId(first), fromThreadId: nil)
+-    |> mapToSignal { messages -> Signal<Never, NoError> in
+-        // Oldest -> newest so the target keeps original order; an empty first chat still proceeds (the
+-        // process loop advances to the next chat on its own).
+-        let ids = messages.sorted(by: { $0.index < $1.index }).map { $0.id.id }
+-        let state = HBOLTCleanSaveState(accountId: accountId, sourcePeerId: first, threadId: nil, targetPeerId: toPeerId.toInt64(), targetThreadId: toThreadId, pending: ids, retryPending: [], passCount: 0, lastFailedCount: -1, verified: 0, rejected: 0, total: ids.count, remainingSources: rest, sourcesTotal: sourcesTotal, collectVerified: 0, collectUnavailable: 0)
+-        HBOLTCleanSaveStore.save(state)
+-        let session = HBOLTCleanSaveSession(account: account, state: state)
+-        return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect started: \(sourcesTotal) chats → one chat. Chat 1/\(sourcesTotal): \(ids.count) item(s) queued. You can leave — it continues in the background.")
+-        |> then(hboltCleanSaveProcess(session: session))
+-    }
++    // HBOLT 0080: save the whole Collect (every chat) BEFORE the first drain, marked "not drained yet".
++    // The process loop drains each chat itself, so a kill at any moment — even mid-drain — resumes at
++    // the right chat instead of losing the rest of the Collect.
++    let state = HBOLTCleanSaveState(accountId: accountId, sourcePeerId: first, threadId: nil, targetPeerId: toPeerId.toInt64(), targetThreadId: toThreadId, pending: [], retryPending: [], passCount: 0, lastFailedCount: -1, verified: 0, rejected: 0, total: 0, remainingSources: rest, sourcesTotal: sourcesTotal, collectVerified: 0, collectUnavailable: 0, sourceDrained: false)
++    HBOLTCleanSaveStore.save(state)
++    let session = HBOLTCleanSaveSession(account: account, state: state)
++    let work: Signal<Never, NoError> = hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect started: \(sourcesTotal) chats → one chat. You can leave — it continues in the background.")
++    |> then(hboltCleanSaveProcess(session: session))
+     disposable.set((work
+     |> afterDisposed {
+         hboltCleanSaveRelease(accountId)
+@@ -1211,7 +1221,7 @@ private func hboltCollectStartRun(account: Account, fromPeerIds: [PeerId], toPee
+ 
+ private func hboltCleanSaveResume(account: Account) {
+     let accountId = account.peerId.toInt64()
+-    guard let state = HBOLTCleanSaveStore.load(accountId: accountId), !(state.pending.isEmpty && state.retryPending.isEmpty) else {
++    guard let state = HBOLTCleanSaveStore.load(accountId: accountId), state.hasWork else {
+         HBOLTCleanSaveStore.clear(accountId: accountId)
+         return
+     }
+@@ -1263,6 +1273,26 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+     // Safety ceiling so a pathological oscillation can't loop forever; progress normally stops it first.
+     let maxPasses = 100
+     func loop() -> Signal<Never, NoError> {
++        // HBOLT 0080: the current chat has not been drained yet (fresh Collect, the next chat, or a resume
++        // after a kill mid-drain). Drain it, queue its ids durably, then continue.
++        if !session.state.sourceDrained {
++            let source = PeerId(session.state.sourcePeerId)
++            let sourceThreadId = session.state.threadId
++            let chatIndex = session.state.sourcesTotal - session.state.remainingSources.count
++            let sourcesTotal = session.state.sourcesTotal
++            return hboltCleanSaveDrain(account: account, fromPeerId: source, fromThreadId: sourceThreadId)
++            |> deliverOn(hboltBulkWorkQueue)
++            |> mapToSignal { messages -> Signal<Never, NoError> in
++                let ids = messages.sorted(by: { $0.index < $1.index }).map { $0.id.id }
++                session.state.pending = ids
++                session.state.retryPending = []
++                session.state.total = ids.count
++                session.state.sourceDrained = true
++                session.persist()
++                return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect: chat \(chatIndex)/\(sourcesTotal) — \(ids.count) photo/video item(s) queued.")
++                |> then(loop())
++            }
++        }
+         if session.state.pending.isEmpty {
+             // A pass finished. Re-queue EVERYTHING that didn't save and run another whole-queue pass —
+             // no cap on count — as long as each pass still saves at least one more item (makes
+@@ -1298,18 +1328,9 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+                 session.state.passCount = 0
+                 session.state.lastFailedCount = -1
+                 session.state.total = 0
++                session.state.sourceDrained = false
+                 session.persist()
+-                let chatIndex = session.state.sourcesTotal - session.state.remainingSources.count
+-                let sourcesTotal = session.state.sourcesTotal
+-                return hboltCleanSaveDrain(account: account, fromPeerId: PeerId(nextSource), fromThreadId: nil)
+-                |> mapToSignal { messages -> Signal<Never, NoError> in
+-                    let ids = messages.sorted(by: { $0.index < $1.index }).map { $0.id.id }
+-                    session.state.pending = ids
+-                    session.state.total = ids.count
+-                    session.persist()
+-                    return hboltReportToSaved(account: account, targetPeerId: nil, text: "📦 Collect: chat \(chatIndex)/\(sourcesTotal) — \(ids.count) photo/video item(s) queued.")
+-                    |> then(loop())
+-                }
++                return loop()
+             }
+ 
+             // Every chat is done. Report the grand total across all of them.

@@ -1,0 +1,48 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+index bbad402..f581124 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkForward.swift
+@@ -1352,12 +1352,24 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+         let currentSource = PeerId(session.state.sourcePeerId)
+         let windowSize = min(parallelAlbums * 10, session.state.pending.count)
+         let windowIds = Array(session.state.pending.prefix(windowSize))
+-        var chunkSignals: [Signal<(rejectedIds: [Int32], serverRejected: Bool), NoError>] = []
++        var chunkSignals: [Signal<Void, NoError>] = []
+         var start = 0
+         while start < windowIds.count {
+             let upper = min(start + 10, windowIds.count)
+             let chunkIds = Array(windowIds[start ..< upper])
+-            chunkSignals.append(hboltCleanSaveChunk(account: account, sourcePeerId: currentSource, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds))
++            let chunkIdSet = Set(chunkIds)
++            // HBOLT 0081: record each album's outcome the moment THAT album finishes (on the work queue, so
++            // concurrent albums never race on the state). Before, the queue only advanced after all 5
++            // parallel albums were done, so a kill mid-window re-sent up to 50 items that had already
++            // arrived (duplicates). Now only an album still in flight at the moment of the kill can repeat.
++            chunkSignals.append(hboltCleanSaveChunk(account: account, sourcePeerId: currentSource, toPeerId: targetPeerId, toThreadId: targetThreadId, ids: chunkIds)
++            |> deliverOn(hboltBulkWorkQueue)
++            |> map { result -> Void in
++                session.state.pending.removeAll(where: { chunkIdSet.contains($0) })
++                session.state.retryPending.append(contentsOf: result.rejectedIds)
++                session.persist()
++                return Void()
++            })
+             start = upper
+         }
+         if chunkSignals.isEmpty {
+@@ -1367,13 +1379,9 @@ private func hboltCleanSaveProcess(session: HBOLTCleanSaveSession) -> Signal<Nev
+         }
+         return combineLatest(chunkSignals)
+         |> take(1)
+-        |> mapToSignal { results -> Signal<Never, NoError> in
+-            // Advance the durable queue by the whole window; re-queue every item that did not save.
+-            session.state.pending.removeFirst(windowSize)
+-            for result in results {
+-                session.state.retryPending.append(contentsOf: result.rejectedIds)
+-            }
+-            session.persist()
++        |> deliverOn(hboltBulkWorkQueue)
++        |> mapToSignal { _ -> Signal<Never, NoError> in
++            // Every album of the window has already advanced the durable queue itself (above).
+             return loop()
+         }
+     }
