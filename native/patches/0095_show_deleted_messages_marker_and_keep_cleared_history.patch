@@ -1,0 +1,143 @@
+diff --git a/submodules/TelegramCore/Sources/State/AccountStateManagementUtils.swift b/submodules/TelegramCore/Sources/State/AccountStateManagementUtils.swift
+index b19fe11..276cec4 100644
+--- a/submodules/TelegramCore/Sources/State/AccountStateManagementUtils.swift
++++ b/submodules/TelegramCore/Sources/State/AccountStateManagementUtils.swift
+@@ -972,9 +972,8 @@ private func finalStateWithUpdatesAndServerTime(accountPeerId: PeerId, postbox:
+                     if previousState.pts >= pts {
+                         Logger.shared.log("State", "channel \(peerId) (\((updatedState.peers[peerId] as? TelegramChannel)?.title ?? "nil")) skip old delete update")
+                     } else if previousState.pts + ptsCount == pts {
+-                        if !HBOLTSettings.keepDeleted {
+-                            updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+-                        }
++                        // HBOLT 0095: the delete op always flows; replayFinalState keeps+marks it when keepDeleted is on.
++                        updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                         updatedState.updateChannelState(peerId, pts: pts)
+                     } else {
+                         if !missingUpdatesFromChannels.contains(peerId) {
+@@ -1064,9 +1063,8 @@ private func finalStateWithUpdatesAndServerTime(accountPeerId: PeerId, postbox:
+                 let peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
+                 updatedState.updateMinAvailableMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: minId))
+             case let .updateDeleteMessages(updateDeleteMessagesData):
+-                if !HBOLTSettings.keepDeleted {
+-                    updatedState.deleteMessagesWithGlobalIds(updateDeleteMessagesData.messages)
+-                }
++                // HBOLT 0095: always create the op; replayFinalState keeps+marks when keepDeleted is on.
++                updatedState.deleteMessagesWithGlobalIds(updateDeleteMessagesData.messages)
+             case let .updatePinnedMessages(updatePinnedMessagesData):
+                 let (flags, peer, messages) = (updatePinnedMessagesData.flags, updatePinnedMessagesData.peer, updatePinnedMessagesData.messages)
+                 let peerId = peer.peerId
+@@ -3559,9 +3557,8 @@ private func pollChannel(accountPeerId: PeerId, postbox: Postbox, network: Netwo
+                     switch update {
+                     case let .updateDeleteChannelMessages(updateDeleteChannelMessagesData):
+                         let peerId = peer.id
+-                        if !HBOLTSettings.keepDeleted {
+-                            updatedState.deleteMessages(updateDeleteChannelMessagesData.messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+-                        }
++                        // HBOLT 0095: always create the op; replayFinalState keeps+marks when keepDeleted is on.
++                        updatedState.deleteMessages(updateDeleteChannelMessagesData.messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                     case let .updateEditChannelMessage(updateEditChannelMessageData):
+                         let apiMessage = updateEditChannelMessageData.message
+                         var peerIsForum = peer.isForum
+@@ -4055,6 +4052,29 @@ func recordUpdatedWebpage(_ id: MediaId, media: Media?, into updatedWebpages: in
+     }
+ }
+ 
++// HBOLT 0095: shared marker + helper for "Keep deleted messages". When someone deletes a message
++// and the feature is on, we keep the local copy and append a small visible tag to it instead of
++// removing it. Appending at the END keeps every existing text-entity offset valid; media stays.
++let hboltDeletedMarker = "🗑️ deleted"
++func hboltMarkDeleted(transaction: Transaction, ids: [MessageId]) {
++    for id in ids where id.namespace == Namespaces.Message.Cloud {
++        guard let current = transaction.getMessage(id) else {
++            continue
++        }
++        if current.text.contains(hboltDeletedMarker) {
++            continue
++        }
++        var storeForwardInfo: StoreMessageForwardInfo?
++        if let forwardInfo = current.forwardInfo {
++            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
++        }
++        let newText = current.text.isEmpty ? hboltDeletedMarker : (current.text + "\n\n" + hboltDeletedMarker)
++        transaction.updateMessage(id, update: { _ in
++            return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId, groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp, flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags, localTags: current.localTags, forwardInfo: storeForwardInfo, authorId: current.author?.id, text: newText, attributes: current.attributes, media: current.media))
++        })
++    }
++}
++
+ func replayFinalState(
+     accountManager: AccountManager<TelegramAccountManagerTypes>,
+     postbox: Postbox,
+@@ -4603,29 +4623,52 @@ func replayFinalState(
+             case let .DeleteEphemeralMessages(peerId, ids):
+                 deleteEphemeralMessages(transaction: transaction, peerId: peerId, ids: ids)
+             case let .DeleteMessagesWithGlobalIds(ids):
+-                var resourceIds: [MediaResourceId] = []
+-                transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
+-                    addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
+-                })
+-                if !resourceIds.isEmpty {
+-                    let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
++                // HBOLT 0095: when "Keep deleted messages" is on, keep the cloud messages and mark them
++                // visibly instead of removing them (others' deletes no longer wipe your local copy).
++                let hboltResolved = HBOLTSettings.keepDeleted ? transaction.messageIdsForGlobalIds(ids) : []
++                let hboltKeep = hboltResolved.filter { $0.namespace == Namespaces.Message.Cloud }
++                if !hboltKeep.isEmpty {
++                    hboltMarkDeleted(transaction: transaction, ids: hboltKeep)
++                }
++                let hboltDropGlobal = hboltKeep.isEmpty ? ids : ids.filter { gid in !hboltResolved.contains(where: { $0.id == gid && $0.namespace == Namespaces.Message.Cloud }) }
++                if !hboltDropGlobal.isEmpty {
++                    var resourceIds: [MediaResourceId] = []
++                    transaction.deleteMessagesWithGlobalIds(hboltDropGlobal, forEachMedia: { media in
++                        addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
++                    })
++                    if !resourceIds.isEmpty {
++                        let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
++                    }
++                    deletedMessageIds.append(contentsOf: hboltDropGlobal.map { .global($0) })
+                 }
+-                deletedMessageIds.append(contentsOf: ids.map { .global($0) })
+             case let .DeleteMessages(ids):
+-                _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
+-                    addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
+-                })
+-                deletedMessageIds.append(contentsOf: ids.map { .messageId($0) })
+-            case let .UpdateMinAvailableMessage(id):
+-                if let message = transaction.getMessage(id) {
+-                    updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
++                // HBOLT 0095: keep+mark cloud messages when keepDeleted is on; scheduled / quick-reply
++                // namespaces are never kept (those are your own, timer/queue driven).
++                let hboltKeep = HBOLTSettings.keepDeleted ? ids.filter { $0.namespace == Namespaces.Message.Cloud } : []
++                let hboltDrop = hboltKeep.isEmpty ? ids : ids.filter { !hboltKeep.contains($0) }
++                if !hboltDrop.isEmpty {
++                    _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: hboltDrop, manualAddMessageThreadStatsDifference: { id, add, remove in
++                        addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
++                    })
++                    deletedMessageIds.append(contentsOf: hboltDrop.map { .messageId($0) })
+                 }
+-                var resourceIds: [MediaResourceId] = []
+-                transaction.deleteMessagesInRange(peerId: id.peerId, namespace: id.namespace, minId: 1, maxId: id.id, forEachMedia: { media in
+-                    addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
+-                })
+-                if !resourceIds.isEmpty {
+-                    let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
++                if !hboltKeep.isEmpty {
++                    hboltMarkDeleted(transaction: transaction, ids: hboltKeep)
++                }
++            case let .UpdateMinAvailableMessage(id):
++                // HBOLT 0095 (b): a channel clearing its history in bulk (availableMinId) must not wipe
++                // your local copies when keepDeleted is on — keep everything below the new min.
++                if !HBOLTSettings.keepDeleted {
++                    if let message = transaction.getMessage(id) {
++                        updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
++                    }
++                    var resourceIds: [MediaResourceId] = []
++                    transaction.deleteMessagesInRange(peerId: id.peerId, namespace: id.namespace, minId: 1, maxId: id.id, forEachMedia: { media in
++                        addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
++                    })
++                    if !resourceIds.isEmpty {
++                        let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
++                    }
+                 }
+             case let .UpdatePeerChatInclusion(peerId, groupId, changedGroup):
+                 if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId) {

@@ -35,6 +35,22 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 5 — patches 0095–0096 (built on request)
+
+- **0095 show_deleted_messages_marker_and_keep_cleared_history** — "🗂 Keep deleted messages" now does
+  two things it did not before:
+  - **(a) a visible tag.** When someone deletes a message (private chat, group or channel) it is kept and
+    a small "🗑️ deleted" line is appended to it, so kept messages are obvious instead of silently staying.
+    The keep/mark decision was moved to `replayFinalState` (where a DB transaction exists); the delete
+    update is turned into an in-place edit rather than a row removal. Scheduled / quick-reply deletes are
+    never kept (those are your own). Appending at the end keeps every text-entity offset valid.
+  - **(b) bulk history clears.** A channel clearing its history (`updateChannelAvailableMessages` /
+    availableMinId) no longer wipes your local copies while the feature is on.
+- **0096 links_select_catch_more** — "🔗 Select all links" now also scans the on-device history for any
+  message carrying a link (web-page preview, or http/https/www/t.me/tg:// in the text, or a Url/TextUrl
+  text entity), merged with Telegram's URL search. This catches links the server URL index skips (bare
+  domains, plain-text invite links, previews turned off). Still selection only.
+
 ## Round 4 — patches 0093–0094 (NOT built; build only when the owner says so)
 
 - **0093 durable_parallel_transfers_zero_loss** — one transfer engine for Clean Save, Collect, Sonic,
