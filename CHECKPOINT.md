@@ -35,6 +35,24 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 4 — patches 0093–0094 (NOT built; build only when the owner says so)
+
+- **0093 durable_parallel_transfers_zero_loss** — one transfer engine for Clean Save, Collect, Sonic,
+  Forward All (photos / videos) and Selected:
+  - every transfer is saved on disk (`hbolt-transfers-<account>/<id>.json`, legacy files migrated) and
+    keeps running in the background; after a kill it continues on the next launch;
+  - pause / resume per transfer; starting a new one while others run asks: run alongside / pause them /
+    delete them; Resume and Pause list the transfers when there are several;
+  - reading is streamed (oldest first, 100 per page) and sending starts with the first page — no more
+    long wait at the start; 5 albums of 10 in flight; leftovers (< 10) are sent as a final album;
+  - a read error never ends the loop: backoff up to 60 s, fallback to newest-first, local DB only after
+    repeated no-access errors;
+  - a stuck item is skipped and retried in later passes; videos over 200 MB go last in a patient phase;
+    items over the upload limit (2 GB / 4 GB Premium) in protected chats are reported, never deleted;
+  - downloads are cached and never fetched twice; cache freed only for items that were sent.
+- **0094 select_all_links** — "🔗 Select all links" next to "Select all media" (shared media and chat
+  long-press). It only selects (local first, then full server list); it never opens or joins a link.
+
 ## Native patch 0061 — remove the online-gate regression + Clean Save to any chat
 The 0060 online-gate was a mistake: it waited for an exact `online` status, so it PAUSED in the background and got stuck for up to 15 min in the `updating` (syncing) state, needing an app restart to continue. Removed it — the run relies again on Telegram's own pending-message retry on reconnect (and the manual Resume button from 0060). Also: Clean Save now opens a **destination picker** — save to any chat you choose (pick yourself for Saved Messages), not only Saved Messages. `HBOLTBulkForward.swift` (state gains a target peer/thread; online-gate calls removed), `PeerInfoScreenMessageActions.swift` (picker).
 

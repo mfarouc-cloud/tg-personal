@@ -1,0 +1,102 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+index 2d277fe..93925c1 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+@@ -215,6 +215,28 @@ public extension HBOLTSettings {
+         }
+     }
+ 
++    /// HBOLT 0094: every message with a link (the Links tab), restricted to `threadId` when given.
++    /// Only collects ids for selection: nothing is opened, joined or fetched from the links themselves.
++    /// Emits the on-device list first, then the full server list merged in (no cap).
++    static func allLinkIdsComplete(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
++        let local: Signal<[MessageId], NoError> = account.postbox.transaction { transaction -> [MessageId] in
++            let found = transaction.hboltLaterIndicesWithTag(peerId: peerId, namespace: Namespaces.Message.Cloud, tag: .webPage, from: MessageIndex.lowerBound(peerId: peerId, namespace: Namespaces.Message.Cloud), limit: 1_000_000)
++            var sorted = found.sorted(by: { $0 > $1 })
++            if let threadId = threadId {
++                sorted = sorted.filter { transaction.getMessage($0.id)?.threadId == threadId }
++            }
++            return sorted.map { $0.id }
++        }
++        return local
++        |> mapToSignal { local -> Signal<[MessageId], NoError> in
++            return .single(local)
++            |> then(allMediaIdsFromServer(account: account, peerId: peerId, threadId: threadId, tags: [.webPage])
++            |> map { server -> [MessageId] in
++                return Set(server).union(local).sorted(by: { $0.id > $1.id })
++            })
++        }
++    }
++
+     static func allMediaIds(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
+         return account.postbox.transaction { transaction -> [MessageId] in
+             var indices = Set<MessageIndex>()
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+index b857884..d101b3d 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+@@ -892,6 +892,21 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+                                 })
+                             })
+                         })))
++                        items.append(.action(ContextMenuActionItem(text: "🔗 Select all links", icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.contextMenu.primaryColor) }, action: { c, _ in
++                            c?.dismiss(completion: {
++                                guard let strongSelf = self else {
++                                    return
++                                }
++                                let _ = (HBOLTSettings.allLinkIdsComplete(account: strongSelf.context.account, peerId: message.id.peerId, threadId: message.threadId)
++                                |> deliverOnMainQueue).startStandalone(next: { ids in
++                                    guard let strongSelf = self else {
++                                        return
++                                    }
++                                    strongSelf.chatInterfaceInteraction.toggleMessagesSelection(ids, true)
++                                    strongSelf.expandTabs(animated: true)
++                                })
++                            })
++                        })))
+                         items.append(.action(ContextMenuActionItem(text: "☑️ Select from here to latest (HBOLT)", icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.contextMenu.primaryColor) }, action: { c, _ in
+                             c?.dismiss(completion: {
+                                 guard let strongSelf = self else {
+@@ -1049,6 +1064,22 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+                                     strongSelf.expandTabs(animated: true)
+                                 })
+                             })))
++                            items.append(.action(ContextMenuActionItem(text: "🔗 Select all links", icon: { theme in
++                                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
++                            }, action: { _, f in
++                                f(.default)
++                                guard let strongSelf = self else {
++                                    return
++                                }
++                                let _ = (HBOLTSettings.allLinkIdsComplete(account: strongSelf.context.account, peerId: message.id.peerId, threadId: message.threadId)
++                                |> deliverOnMainQueue).startStandalone(next: { ids in
++                                    guard let strongSelf = self else {
++                                        return
++                                    }
++                                    strongSelf.chatInterfaceInteraction.toggleMessagesSelection(ids, true)
++                                    strongSelf.expandTabs(animated: true)
++                                })
++                            })))
+                             items.append(.action(ContextMenuActionItem(text: "☑️ Select from here to latest (HBOLT)", icon: { theme in
+                                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
+                             }, action: { _, f in
+diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+index 6083ea4..a6ac38e 100644
+--- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
++++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+@@ -2240,6 +2240,15 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+                         interfaceInteraction.beginMessageSelection(ids, { _ in })
+                     })
+                 })))
++                actions.append(.action(ContextMenuActionItem(text: "🔗 Select all links", icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
++                }, action: { _, f in
++                    f(.default)
++                    let _ = (HBOLTSettings.allLinkIdsComplete(account: context.account, peerId: message.id.peerId, threadId: message.threadId)
++                    |> deliverOnMainQueue).startStandalone(next: { ids in
++                        interfaceInteraction.beginMessageSelection(ids, { _ in })
++                    })
++                })))
+                 actions.append(.action(ContextMenuActionItem(text: "☑️ Select from here to latest (HBOLT)", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
+                 }, action: { _, f in
