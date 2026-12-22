@@ -1,14 +1,13 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift
 new file mode 100644
-index 000000000..b7d3e9a07
+index 000000000..b7d3e9a08
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,173 @@
 +import Foundation
 +import UIKit
 +import AccountContext
 +import TelegramCore
-+import TelegramPresentationData
 +import Postbox
 +import SwiftSignalKit
 +
@@ -32,15 +31,13 @@ index 000000000..b7d3e9a07
 +    private let context: AccountContext
 +    private let peer: EnginePeer
 +    private let dossier: HBOLTProfileHack.Dossier
-+    private let presentationData: PresentationData
 +    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 +    private var sections: [Section] = []
 +
-+    init(context: AccountContext, peer: EnginePeer, dossier: HBOLTProfileHack.Dossier, presentationData: PresentationData) {
++    init(context: AccountContext, peer: EnginePeer, dossier: HBOLTProfileHack.Dossier) {
 +        self.context = context
 +        self.peer = peer
 +        self.dossier = dossier
-+        self.presentationData = presentationData
 +        super.init(nibName: nil, bundle: nil)
 +    }
 +
@@ -48,10 +45,14 @@ index 000000000..b7d3e9a07
 +        fatalError("init(coder:) has not been implemented")
 +    }
 +
++    @objc func closeSelf() {
++        self.dismiss(animated: true, completion: nil)
++    }
++
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
 +
-+        self.title = self.peer.displayTitle(strings: self.presentationData.strings)
++        self.title = "🕵️ هاك"
 +        self.view.backgroundColor = .systemGroupedBackground
 +
 +        self.tableView.dataSource = self
@@ -192,10 +193,9 @@ index 0095a8cc1..7d41ba932 100644
 +                    }
 +                    let _ = (HBOLTProfileHack.build(context: context, peer: EnginePeer(user))
 +                    |> deliverOnMainQueue).startStandalone(next: { dossier in
-+                        guard let navigationController = controller.navigationController as? NavigationController else {
-+                            return
-+                        }
-+                        navigationController.pushViewController(HBOLTProfileHackController(context: context, peer: EnginePeer(user), dossier: dossier, presentationData: presentationData))
++                        let screen = HBOLTProfileHackController(context: context, peer: EnginePeer(user), dossier: dossier)
++                        screen.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: screen, action: #selector(HBOLTProfileHackController.closeSelf))
++                        controller.present(UINavigationController(rootViewController: screen), animated: true)
 +                    })
 +                }))
 +            }
