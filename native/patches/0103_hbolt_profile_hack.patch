@@ -1,6 +1,6 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f46
+index 000000000..3a91c7f47
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 @@ -0,0 +1,186 @@
@@ -76,7 +76,7 @@ index 000000000..3a91c7f46
 +        }
 +
 +        let network = context.account.network
-+        let inputUser = Api.InputUser.inputUser(Api.InputUser.Cons_inputUser(userId: user.id.id.internalGetInt64Value(), accessHash: accessHash.value))
++        let inputUser = Api.InputUser.inputUser(Api.InputUser.Cons_inputUser(userId: user.id.id._internalGetInt64Value(), accessHash: accessHash.value))
 +
 +        return Signal { subscriber in
 +            var dossier = Dossier.empty
