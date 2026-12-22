@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f47
+index 000000000..3a91c7f48
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,195 @@
 +import Foundation
 +import AccountContext
 +import TelegramCore
@@ -148,27 +148,36 @@ index 000000000..3a91c7f47
 +                let request = soft(network.request(Api.functions.users.getFullUser(id: inputUser)))
 +                disposable.set(request.start(next: { result in
 +                    if let result = result, case let .userFull(wrapper) = result {
-+                        let inner = wrapper.fullUser
-+                        dossier.about = inner.about
-+                        dossier.commonCount = inner.commonChatsCount
-+                        dossier.giftsCount = inner.stargiftsCount ?? 0
-+                        dossier.unofficialRisk = inner.unofficialSecurityRisk ?? false
-+                        dossier.rating = inner.starsRating.flatMap { $0.level }
-+                        if let birthday = inner.birthday {
-+                            var text = "\(birthday.day)/\(birthday.month)"
-+                            if let year = birthday.year {
-+                                text += "/\(year)"
++                        if case let .userFull(inner) = wrapper.fullUser {
++                            dossier.about = inner.about
++                            dossier.commonCount = inner.commonChatsCount
++                            dossier.giftsCount = inner.stargiftsCount ?? 0
++                            dossier.unofficialRisk = inner.unofficialSecurityRisk ?? false
++                            if let rating = inner.starsRating, case let .starsRating(value) = rating {
++                                dossier.rating = value.level
 +                            }
-+                            dossier.birthday = text
-+                        }
-+                        dossier.workHours = inner.businessWorkHours?.timezone
-+                        dossier.location = inner.businessLocation?.address
-+                        dossier.greeting = inner.businessGreetingMessage?.message
-+                        if let channelId = inner.personalChannelId {
-+                            for chat in wrapper.chats {
-+                                if case let .channel(value) = chat, value.id == Int64(channelId) {
-+                                    personalChannelTitle = value.title
-+                                    personalChannelLink = value.username.map { "https://t.me/\($0)" }
++                            if let birthday = inner.birthday, case let .birthday(value) = birthday {
++                                var text = "\(value.day)/\(value.month)"
++                                if let year = value.year {
++                                    text += "/\(year)"
++                                }
++                                dossier.birthday = text
++                            }
++                            if let hours = inner.businessWorkHours, case let .businessWorkHours(value) = hours {
++                                dossier.workHours = value.timezone
++                            }
++                            if let location = inner.businessLocation, case let .businessLocation(value) = location {
++                                dossier.location = value.address
++                            }
++                            if let greeting = inner.businessGreetingMessage, case let .businessGreetingMessage(value) = greeting {
++                                dossier.greeting = value.message
++                            }
++                            if let channelId = inner.personalChannelId {
++                                for chat in wrapper.chats {
++                                    if case let .channel(value) = chat, value.id == Int64(channelId) {
++                                        personalChannelTitle = value.title
++                                        personalChannelLink = value.username.map { "https://t.me/\($0)" }
++                                    }
 +                                }
 +                            }
 +                        }
