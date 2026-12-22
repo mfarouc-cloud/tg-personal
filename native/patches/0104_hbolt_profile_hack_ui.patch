@@ -181,7 +181,7 @@ diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Pe
 index 0095a8cc1..7d41ba932 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
-@@ -486,2 +486,20 @@ func infoItems(
+@@ -486,2 +486,19 @@ func infoItems(
          if !isMyProfile {
 +            // HBOLT 0104: the "Hack" dossier — what we do not already see about this person.
 +            // Separate from the activity item above: that one opens a shared group, this one
