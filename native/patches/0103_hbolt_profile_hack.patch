@@ -1,6 +1,6 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f48
+index 000000000..3a91c7f49
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 @@ -0,0 +1,195 @@
@@ -152,7 +152,7 @@ index 000000000..3a91c7f48
 +                            dossier.about = inner.about
 +                            dossier.commonCount = inner.commonChatsCount
 +                            dossier.giftsCount = inner.stargiftsCount ?? 0
-+                            dossier.unofficialRisk = inner.unofficialSecurityRisk ?? false
++                            // unofficialSecurityRisk is not exposed by this api layer.
 +                            if let rating = inner.starsRating, case let .starsRating(value) = rating {
 +                                dossier.rating = value.level
 +                            }
