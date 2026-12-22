@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f4b
+index 000000000..3a91c7f4c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,189 @@
 +import Foundation
 +import AccountContext
 +import TelegramCore
@@ -165,12 +165,6 @@ index 000000000..3a91c7f4b
 +                            }
 +                            if let hours = inner.businessWorkHours, case let .businessWorkHours(value) = hours {
 +                                dossier.workHours = value.timezoneId
-+                            }
-+                            if let location = inner.businessLocation, case let .businessLocation(value) = location {
-+                                dossier.location = value.address
-+                            }
-+                            if let greeting = inner.businessGreetingMessage, case let .businessGreetingMessage(value) = greeting {
-+                                dossier.greeting = value.message
 +                            }
 +                            if let channelId = inner.personalChannelId {
 +                                for chat in wrapper.chats {
