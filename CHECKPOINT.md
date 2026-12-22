@@ -35,6 +35,13 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 9 — patch 0102 (prepared, not built)
+
+- **0102 hide_dot_next_to_chats_title** — user asked for the hide dot right next to the "Chats" title
+  (by the trailing "s"). Moved from the right edge / mid-height (0099) to centerX + 40, centerY at
+  safe-area top + 22 (the nav-bar title's own height, inside the safe area so taps still register).
+  Clear of the compose / stories buttons near the right edge. Touch area stays 44x44.
+
 ## Round 8 — patches 0100-0101 (prepared, not built)
 
 - **0100 select_all_floodwait_retry_no_truncation** — root cause of "Select all links/media" missing items
