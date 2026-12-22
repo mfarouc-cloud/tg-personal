@@ -1,6 +1,6 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f4a
+index 000000000..3a91c7f4b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 @@ -0,0 +1,195 @@
@@ -164,7 +164,7 @@ index 000000000..3a91c7f4a
 +                                dossier.birthday = text
 +                            }
 +                            if let hours = inner.businessWorkHours, case let .businessWorkHours(value) = hours {
-+                                dossier.workHours = value.timezone
++                                dossier.workHours = value.timezoneId
 +                            }
 +                            if let location = inner.businessLocation, case let .businessLocation(value) = location {
 +                                dossier.location = value.address
