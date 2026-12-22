@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f4c
+index 000000000..3a91c7f4d
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,201 @@
 +import Foundation
 +import AccountContext
 +import TelegramCore
@@ -55,9 +55,11 @@ index 000000000..3a91c7f4c
 +        /// The result: what is still hidden.
 +        public var missing: Int32
 +        public var hits: [Hit]
++        /// One line per request: what worked and what did not.
++        public var debug: [String]
 +
 +        public static var empty: Dossier {
-+            return Dossier(about: nil, birthday: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, missing: 0, hits: [])
++            return Dossier(about: nil, birthday: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, missing: 0, hits: [], debug: [])
 +        }
 +    }
 +
@@ -108,6 +110,7 @@ index 000000000..3a91c7f4c
 +                    let request = soft(network.request(Api.functions.messages.getCommonChats(userId: inputUser, maxId: maxId, limit: 100)))
 +                    disposable.set(request.start(next: { result in
 +                        guard let result = result, case let .chats(payload) = result else {
++                            dossier.debug.append("الشاتات: فشل")
 +                            dossier.known = total
 +                            dossier.missing = max(0, dossier.commonCount - total)
 +                            Queue.mainQueue().after(pacing, {
@@ -128,6 +131,7 @@ index 000000000..3a91c7f4c
 +                            }
 +                        }
 +                        let newTotal = total + Int32(chats.count)
++                        dossier.debug.append("الشاتات: \(newTotal)")
 +                        if chats.count == 100 {
 +                            Queue.mainQueue().after(pacing, {
 +                                page(maxId: next, total: newTotal)
@@ -147,34 +151,42 @@ index 000000000..3a91c7f4c
 +            func stepProfile() {
 +                let request = soft(network.request(Api.functions.users.getFullUser(id: inputUser)))
 +                disposable.set(request.start(next: { result in
-+                    if let result = result, case let .userFull(wrapper) = result {
-+                        if case let .userFull(inner) = wrapper.fullUser {
-+                            dossier.about = inner.about
-+                            dossier.commonCount = inner.commonChatsCount
-+                            dossier.giftsCount = inner.stargiftsCount ?? 0
-+                            // unofficialSecurityRisk is not exposed by this api layer.
-+                            if let rating = inner.starsRating, case let .starsRating(value) = rating {
-+                                dossier.rating = Double(value.level)
-+                            }
-+                            if let birthday = inner.birthday, case let .birthday(value) = birthday {
-+                                var text = "\(value.day)/\(value.month)"
-+                                if let year = value.year {
-+                                    text += "/\(year)"
++                    if let result = result {
++                        dossier.debug.append("البروفايل: تمام")
++                        if case let .userFull(wrapper) = result {
++                            if case let .userFull(inner) = wrapper.fullUser {
++                                dossier.about = inner.about
++                                dossier.commonCount = inner.commonChatsCount
++                                dossier.giftsCount = inner.stargiftsCount ?? 0
++                                if let rating = inner.starsRating, case let .starsRating(value) = rating {
++                                    dossier.rating = Double(value.level)
 +                                }
-+                                dossier.birthday = text
-+                            }
-+                            if let hours = inner.businessWorkHours, case let .businessWorkHours(value) = hours {
-+                                dossier.workHours = value.timezoneId
-+                            }
-+                            if let channelId = inner.personalChannelId {
-+                                for chat in wrapper.chats {
-+                                    if case let .channel(value) = chat, value.id == Int64(channelId) {
-+                                        personalChannelTitle = value.title
-+                                        personalChannelLink = value.username.map { "https://t.me/\($0)" }
++                                if let birthday = inner.birthday, case let .birthday(value) = birthday {
++                                    var text = "\(value.day)/\(value.month)"
++                                    if let year = value.year {
++                                        text += "/\(year)"
++                                    }
++                                    dossier.birthday = text
++                                }
++                                if let hours = inner.businessWorkHours, case let .businessWorkHours(value) = hours {
++                                    dossier.workHours = value.timezoneId
++                                }
++                                if let channelId = inner.personalChannelId {
++                                    for chat in wrapper.chats {
++                                        if case let .channel(value) = chat, value.id == Int64(channelId) {
++                                            personalChannelTitle = value.title
++                                            personalChannelLink = value.username.map { "https://t.me/\($0)" }
++                                        }
 +                                    }
 +                                }
++                            } else {
++                                dossier.debug.append("البروفايل: نوع غير متوقع")
 +                            }
++                        } else {
++                            dossier.debug.append("البروفايل: رد غير متوقع")
 +                        }
++                    } else {
++                        dossier.debug.append("البروفايل: فشل")
 +                    }
 +                    Queue.mainQueue().after(pacing, {
 +                        stepCommon()
