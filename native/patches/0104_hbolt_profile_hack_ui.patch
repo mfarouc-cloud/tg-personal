@@ -189,10 +189,8 @@ diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Pe
 index 0095a8cc1..7d41ba932 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
-@@ -493,6 +493,24 @@ func infoItems(
-                 }))
-             }
- 
+@@ -486,2 +486,20 @@ func infoItems(
+         if !isMyProfile {
 +            // HBOLT 0104: the "Hack" dossier — what we do not already see about this person.
 +            // Separate from the activity item above: that one opens a shared group, this one
 +            // gathers their channel, linked group, story peers and profile fields.
@@ -211,6 +209,4 @@ index 0095a8cc1..7d41ba932 100644
 +                }))
 +            }
 +
-             if let reactionSourceMessageId = reactionSourceMessageId {
-                 if canDeleteReaction {
-                     items[currentPeerInfoSection]!.append(PeerInfoScreenActionIte
+             if !data.isContact, user.botInfo == nil {
