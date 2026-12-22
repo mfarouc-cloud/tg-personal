@@ -1,12 +1,14 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift
 new file mode 100644
-index 000000000..b7d3e9a06
+index 000000000..b7d3e9a07
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,172 @@
 +import Foundation
 +import UIKit
++import AccountContext
 +import TelegramCore
++import TelegramPresentationData
 +import Postbox
 +import SwiftSignalKit
 +
@@ -30,13 +32,15 @@ index 000000000..b7d3e9a06
 +    private let context: AccountContext
 +    private let peer: EnginePeer
 +    private let dossier: HBOLTProfileHack.Dossier
++    private let presentationData: PresentationData
 +    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 +    private var sections: [Section] = []
 +
-+    init(context: AccountContext, peer: EnginePeer, dossier: HBOLTProfileHack.Dossier) {
++    init(context: AccountContext, peer: EnginePeer, dossier: HBOLTProfileHack.Dossier, presentationData: PresentationData) {
 +        self.context = context
 +        self.peer = peer
 +        self.dossier = dossier
++        self.presentationData = presentationData
 +        super.init(nibName: nil, bundle: nil)
 +    }
 +
@@ -47,7 +51,7 @@ index 000000000..b7d3e9a06
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
 +
-+        self.title = "🕵️ \(self.peer.displayTitle)"
++        self.title = self.peer.displayTitle(strings: self.presentationData.strings)
 +        self.view.backgroundColor = .systemGroupedBackground
 +
 +        self.tableView.dataSource = self
@@ -172,3 +176,28 @@ index 000000000..b7d3e9a06
 +        fatalError("init(coder:) has not been implemented")
 +    }
 +}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+index 0095a8cc1..7d41ba932 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+@@ -486,2 +486,20 @@ func infoItems(
+         if !isMyProfile {
++            // HBOLT 0104: the "Hack" dossier — what we do not already see about this person.
++            // Separate from the activity item above: that one opens a shared group, this one
++            // gathers their channel, linked group, story peers and profile fields.
++            if user.botInfo == nil {
++                items[currentPeerInfoSection]!.append(PeerInfoScreenActionItem(id: 9_300_002, text: "🕵️ هاك — اللي مش عارفه", action: {
++                    guard let controller = interaction.getController() else {
++                        return
++                    }
++                    let _ = (HBOLTProfileHack.build(context: context, peer: EnginePeer(user))
++                    |> deliverOnMainQueue).startStandalone(next: { dossier in
++                        guard let navigationController = controller.navigationController as? NavigationController else {
++                            return
++                        }
++                        navigationController.pushViewController(HBOLTProfileHackController(context: context, peer: EnginePeer(user), dossier: dossier, presentationData: presentationData))
++                    })
++                }))
++            }
++
+             if !data.isContact, user.botInfo == nil {
