@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f42
+index 000000000..3a91c7f43
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,278 @@
 +import Foundation
 +import TelegramCore
 +import Postbox
@@ -12,53 +12,61 @@ index 000000000..3a91c7f42
 +
 +/// HBOLT 0103: the "hack" dossier — built around what we do NOT already see.
 +///
-+/// Shared chats are the baseline, not the result: the dossier reports
-+/// `commonChatsCount - known`, i.e. how many of the person's chats are still hidden from us.
-+/// Everything that can close that gap is collected: their personal channel, the group linked to it,
-+/// chats their stories were posted to, and name/bio/location search hits.
++/// Shared chats are the baseline, not the answer: the dossier reports
++/// `commonChatsCount - known`, i.e. how many of that person's chats are still hidden from us.
++/// Everything that can close the gap is collected — personal channel, its linked group, chats a
++/// story was posted to, and name/bio/location search hits.
 +///
-+/// Nothing here joins a chat or registers a read — `readHistory`, `joinChannel` and `readStories`
-+/// are deliberately absent so browsing leaves no trace.
++/// Nothing here joins a chat or registers a read: `joinChannel`, `readHistory` and `readStories`
++/// are deliberately absent, so browsing leaves no trace.
++///
++/// Rows are plain values on purpose. Building `EnginePeer`s from raw API objects needs access
++/// hashes we do not always have; a title plus a public link is enough to act on a row.
 +public final class HBOLTProfileHack {
 +    public struct Hit {
-+        public enum Source: Int32 {
-+            case personalChannel = 0
-+            case linkedGroup = 1
-+            case storyPeer = 2
-+            case keyword = 3
++        public enum Confidence: Int32 {
++            case confirmed = 0
++            case likely = 1
++            case candidate = 2
 +        }
-+        public let peer: EnginePeer
-+        public let source: Source
 +
-+        init(peer: EnginePeer, source: Source) {
-+            self.peer = peer
-+            self.source = source
++        public let title: String
++        public let link: String?
++        public let confidence: Confidence
++        public let note: String?
++
++        init(title: String, link: String?, confidence: Confidence, note: String?) {
++            self.title = title
++            self.link = link
++            self.confidence = confidence
++            self.note = note
 +        }
 +    }
 +
 +    public struct Dossier {
 +        public var about: String?
 +        public var birthday: String?
++        public var personalChannelId: Int32?
 +        public var workHours: String?
 +        public var location: String?
 +        public var greeting: String?
 +        public var giftsCount: Int32
 +        public var rating: Double?
 +        public var unofficialRisk: Bool
-+        /// Chats the server says they are in.
++        /// How many chats the server says they are in.
 +        public var commonCount: Int32
-+        /// How many of those we already had — the baseline.
++        /// How many of those we could actually account for.
 +        public var known: Int32
-+        /// The result: what is still hidden from us.
-+        public var hidden: Int32
++        /// The result: what is still hidden.
++        public var missing: Int32
 +        public var hits: [Hit]
 +
 +        public static var empty: Dossier {
-+            return Dossier(about: nil, birthday: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, hidden: 0, hits: [])
++            return Dossier(about: nil, birthday: nil, personalChannelId: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, missing: 0, hits: [])
 +        }
 +    }
 +
-+    /// Gap between requests — the whole point is to stay under FLOOD_WAIT.
++    /// Gap between requests — the point is to stay under FLOOD_WAIT.
 +    private static let pacing: Double = 0.35
 +
 +    public static func build(context: AccountContext, peer: EnginePeer) -> Signal<Dossier, NoError> {
@@ -67,7 +75,8 @@ index 000000000..3a91c7f42
 +        }
 +
 +        let network = context.account.network
-+        let inputUser = Api.InputUser.user(id: user.id, accessHash: accessHash)
++        let userId = user.id.id
++        let inputUser = Api.InputUser.user(id: userId, accessHash: accessHash)
 +
 +        // 1. The profile itself — where the fields the normal screen hides come from.
 +        let full = network.request(Api.functions.users.getFullUser(id: .user(inputUser)))
@@ -78,14 +87,16 @@ index 000000000..3a91c7f42
 +            }
 +            dossier.about = full.about
 +            dossier.commonCount = full.commonChatsCount
++            dossier.personalChannelId = full.personalChannelId
 +            dossier.giftsCount = full.stargiftsCount ?? 0
 +            dossier.unofficialRisk = full.unofficialSecurityRisk ?? false
 +            dossier.rating = full.starsRating.flatMap { $0.level }
 +            if let birthday = full.birthday {
-+                dossier.birthday = "\(birthday.day)/\(birthday.month)"
++                var text = "\(birthday.day)/\(birthday.month)"
 +                if let year = birthday.year {
-+                    dossier.birthday? += "/\(year)"
++                    text += "/\(year)"
 +                }
++                dossier.birthday = text
 +            }
 +            dossier.workHours = full.businessWorkHours?.timezone
 +            dossier.location = full.businessLocation?.address
@@ -94,19 +105,57 @@ index 000000000..3a91c7f42
 +        }
 +        |> `catch` { _ in .single(.empty) }
 +
-+        // 2. Baseline only: count the chats we already share, then throw the peers away.
++        // 2. Baseline only: page the chats we already share and count them.
 +        let known = countCommonChats(network: network, inputUser: inputUser)
 +
 +        // 3. Their personal channel, then the group wired to it.
-+        let chain = personalChannelChain(network: network, inputUser: inputUser)
++        let chain = full
++        |> mapToSignal { dossier -> Signal<[Hit], NoError> in
++            guard let channelId = dossier.personalChannelId else {
++                return .single([])
++            }
++            let seed = [Hit(title: "قناته الشخصية", link: nil, confidence: .confirmed, note: "من البروفايل")]
++            let inputChannel = Api.InputChannel.inputChannel(Api.InputChannel(channelId: Int64(channelId), accessHash: 0))
++            return network.request(Api.functions.channels.getFullChannel(channel: inputChannel))
++            |> map { detail -> [Hit] in
++                guard case let .channelFull(channelFull) = detail, let linked = channelFull.linkedChatId else {
++                    return seed
++                }
++                var result = seed
++                result.append(Hit(title: "جروب مرتبط بقناته", link: nil, confidence: .likely, note: "من القناة"))
++                return result
++            }
++            |> `catch` { _ in .single(seed) }
++        }
 +
 +        // 4. Every chat a story was posted to.
-+        let stories = storyPeers(network: network, peer: peer)
++        let stories = network.request(Api.functions.stories.getPeerStories(peer: .user(Api.User.user(id: userId, accessHash: accessHash))))
++        |> map { result -> [Hit] in
++            guard case let .peerStories(payload) = result else {
++                return []
++            }
++            var seen = Set<Int64>()
++            var hits: [Hit] = []
++            for item in payload.stories {
++                guard case let .storyItem(raw) = item, let storyPeer = raw.peer else {
++                    continue
++                }
++                guard case let .channel(channel) = storyPeer else {
++                    continue
++                }
++                guard seen.insert(channel.id).inserted else {
++                    continue
++                }
++                hits.append(Hit(title: channel.title, link: channel.username.map { "https://t.me/\($0)" }, confidence: .likely, note: "نشر قصة فيه"))
++            }
++            return hits
++        }
++        |> `catch` { _ in .single([]) }
 +
 +        // 5. Search built from their own profile words.
 +        let keyword = full
 +        |> mapToSignal { dossier -> Signal<[Hit], NoError> in
-+            let terms = searchTerms(for: dossier, user: user)
++            let terms = searchTerms(for: dossier)
 +            guard !terms.isEmpty else {
 +                return .single([])
 +            }
@@ -116,12 +165,12 @@ index 000000000..3a91c7f42
 +        return combineLatest(full, known, chain, stories, keyword)
 +        |> map { base, knownCount, chainHits, storyHits, keywordHits in
 +            var result = base
-+            var seen = Set<Int64>()
-+            for hit in chainHits + storyHits + keywordHits where seen.insert(hit.peer.id.id).inserted {
++            var seen = Set<String>()
++            for hit in chainHits + storyHits + keywordHits where seen.insert(hit.title).inserted {
 +                result.hits.append(hit)
 +            }
 +            result.known = knownCount
-+            result.hidden = max(0, result.commonCount - knownCount)
++            result.missing = max(0, result.commonCount - knownCount)
 +            return result
 +        }
 +    }
@@ -140,15 +189,19 @@ index 000000000..3a91c7f42
 +                    return
 +                }
 +                let request = network.request(Api.functions.messages.getCommonChats(userId: inputUser, maxId: maxId, limit: 100))
-+                |> deliverOnMainQueue
 +                |> map { result -> Bool in
 +                    guard case let .chats(chats) = result else {
 +                        return false
 +                    }
 +                    total += Int32(chats.count)
 +                    for chat in chats {
-+                        if let parsed = chat.peer {
-+                            maxId = max(maxId, parsed.id.id)
++                        switch chat {
++                        case let .chat(value):
++                            maxId = max(maxId, Int32(clamping: value.id))
++                        case let .channel(value):
++                            maxId = max(maxId, Int32(clamping: value.id))
++                        default:
++                            break
 +                        }
 +                    }
 +                    return chats.count == 100
@@ -175,64 +228,15 @@ index 000000000..3a91c7f42
 +        }
 +    }
 +
-+    private static func personalChannelChain(network: Network, inputUser: Api.InputUser) -> Signal<[Hit], NoError> {
-+        return network.request(Api.functions.users.getFullUser(id: .user(inputUser)))
-+        |> deliverOnMainQueue
-+        |> mapToSignal { result -> Signal<[Hit], NoError> in
-+            guard case let .userFull(full) = result, let channelId = full.personalChannelId else {
-+                return .single([])
-+            }
-+            let inputChannel = Api.InputChannel.inputChannel(.init(channelId: channelId, accessHash: 0))
-+            return network.request(Api.functions.channels.getFullChannel(channel: inputChannel))
-+            |> deliverOnMainQueue
-+            |> map { detail -> [Hit] in
-+                guard case let .channelFull(full) = detail else {
-+                    return []
-+                }
-+                guard let linked = full.linkedChatId else {
-+                    return []
-+                }
-+                return [Hit(peer: EnginePeer(TelegramChannel(id: linked, accessHash: 0, title: "")), source: .linkedGroup)]
-+            }
-+            |> `catch` { _ in .single([]) }
-+        }
-+        |> `catch` { _ in .single([]) }
-+    }
-+
-+    private static func storyPeers(network: Network, peer: EnginePeer) -> Signal<[Hit], NoError> {
-+        return network.request(Api.functions.stories.getPeerStories(peer: peer.apiPeer))
-+        |> deliverOnMainQueue
-+        |> map { result -> [Hit] in
-+            guard case let .peerStories(payload) = result else {
-+                return []
-+            }
-+            var seen = Set<Int64>()
-+            var hits: [Hit] = []
-+            for item in payload.stories {
-+                guard case let .storyItem(raw) = item, let storyPeer = raw.peer else {
-+                    continue
-+                }
-+                if seen.insert(storyPeer.id.id).inserted {
-+                    hits.append(Hit(peer: EnginePeer(storyPeer), source: .storyPeer))
-+                }
-+            }
-+            return hits
-+        }
-+        |> `catch` { _ in .single([]) }
-+    }
-+
-+    private static func searchTerms(for dossier: Dossier, user: TelegramUser) -> [String] {
++    private static func searchTerms(for dossier: Dossier) -> [String] {
 +        var terms: [String] = []
-+        if let location = dossier.location {
++        if let location = dossier.location, location.count >= 3 {
 +            terms.append(location)
 +        }
 +        if let about = dossier.about {
 +            terms.append(contentsOf: about.split(separator: " ").prefix(3).map(String.init))
 +        }
-+        if let last = user.lastName {
-+            terms.append(last)
-+        }
-+        return Array(Set(terms)).filter { $0.count >= 3 }
++        return Array(Set(terms.filter { $0.count >= 3 }))
 +    }
 +
 +    private static func search(network: Network, terms: [String]) -> Signal<[Hit], NoError> {
@@ -252,19 +256,13 @@ index 000000000..3a91c7f42
 +                index += 1
 +
 +                let request = network.request(Api.functions.contacts.search(q: term, limit: 20))
-+                |> deliverOnMainQueue
 +                |> map { result -> Void in
 +                    guard case let .found(found) = result else {
 +                        return
 +                    }
-+                    for foundPeer in found.peers {
-+                        switch foundPeer {
-+                        case let .channel(channel):
-+                            collected.append(Hit(peer: EnginePeer(channel), source: .keyword))
-+                        case let .chat(chat):
-+                            collected.append(Hit(peer: EnginePeer(chat), source: .keyword))
-+                        default:
-+                            break
++                    for chat in found.chats {
++                        if case let .channel(channel) = chat {
++                            collected.append(Hit(title: channel.title, link: channel.username.map { "https://t.me/\($0)" }, confidence: .candidate, note: "بحث: \(term)"))
 +                        }
 +                    }
 +                }
