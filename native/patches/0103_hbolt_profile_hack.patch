@@ -1,10 +1,11 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f43
+index 000000000..3a91c7f44
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,203 @@
 +import Foundation
++import AccountContext
 +import TelegramCore
 +import Postbox
 +import SwiftSignalKit
@@ -14,14 +15,9 @@ index 000000000..3a91c7f43
 +///
 +/// Shared chats are the baseline, not the answer: the dossier reports
 +/// `commonChatsCount - known`, i.e. how many of that person's chats are still hidden from us.
-+/// Everything that can close the gap is collected — personal channel, its linked group, chats a
-+/// story was posted to, and name/bio/location search hits.
++/// Their personal channel and the group linked to it are resolved to close part of the gap.
 +///
-+/// Nothing here joins a chat or registers a read: `joinChannel`, `readHistory` and `readStories`
-+/// are deliberately absent, so browsing leaves no trace.
-+///
-+/// Rows are plain values on purpose. Building `EnginePeer`s from raw API objects needs access
-+/// hashes we do not always have; a title plus a public link is enough to act on a row.
++/// Nothing here joins a chat or registers a read, so browsing leaves no trace.
 +public final class HBOLTProfileHack {
 +    public struct Hit {
 +        public enum Confidence: Int32 {
@@ -46,7 +42,6 @@ index 000000000..3a91c7f43
 +    public struct Dossier {
 +        public var about: String?
 +        public var birthday: String?
-+        public var personalChannelId: Int32?
 +        public var workHours: String?
 +        public var location: String?
 +        public var greeting: String?
@@ -62,12 +57,18 @@ index 000000000..3a91c7f43
 +        public var hits: [Hit]
 +
 +        public static var empty: Dossier {
-+            return Dossier(about: nil, birthday: nil, personalChannelId: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, missing: 0, hits: [])
++            return Dossier(about: nil, birthday: nil, workHours: nil, location: nil, greeting: nil, giftsCount: 0, rating: nil, unofficialRisk: false, commonCount: 0, known: 0, missing: 0, hits: [])
 +        }
 +    }
 +
 +    /// Gap between requests — the point is to stay under FLOOD_WAIT.
 +    private static let pacing: Double = 0.35
++
++    private static func soft<T, E>(_ signal: Signal<T, E>) -> Signal<T?, NoError> {
++        return signal
++        |> map { value in Optional(value) }
++        |> `catch` { _ in .single(nil) }
++    }
 +
 +    public static func build(context: AccountContext, peer: EnginePeer) -> Signal<Dossier, NoError> {
 +        guard case let .user(user) = peer, let accessHash = user.accessHash else {
@@ -76,205 +77,128 @@ index 000000000..3a91c7f43
 +
 +        let network = context.account.network
 +        let userId = user.id.id
-+        let inputUser = Api.InputUser.user(id: userId, accessHash: accessHash)
++        let inputUser = Api.InputUser.inputUser(userId: userId, accessHash: accessHash)
 +
-+        // 1. The profile itself — where the fields the normal screen hides come from.
-+        let full = network.request(Api.functions.users.getFullUser(id: .user(inputUser)))
-+        |> map { result -> Dossier in
-+            var dossier = Dossier.empty
-+            guard case let .userFull(full) = result else {
-+                return dossier
-+            }
-+            dossier.about = full.about
-+            dossier.commonCount = full.commonChatsCount
-+            dossier.personalChannelId = full.personalChannelId
-+            dossier.giftsCount = full.stargiftsCount ?? 0
-+            dossier.unofficialRisk = full.unofficialSecurityRisk ?? false
-+            dossier.rating = full.starsRating.flatMap { $0.level }
-+            if let birthday = full.birthday {
-+                var text = "\(birthday.day)/\(birthday.month)"
-+                if let year = birthday.year {
-+                    text += "/\(year)"
-+                }
-+                dossier.birthday = text
-+            }
-+            dossier.workHours = full.businessWorkHours?.timezone
-+            dossier.location = full.businessLocation?.address
-+            dossier.greeting = full.businessGreetingMessage?.message
-+            return dossier
-+        }
-+        |> `catch` { _ in .single(.empty) }
-+
-+        // 2. Baseline only: page the chats we already share and count them.
-+        let known = countCommonChats(network: network, inputUser: inputUser)
-+
-+        // 3. Their personal channel, then the group wired to it.
-+        let chain = full
-+        |> mapToSignal { dossier -> Signal<[Hit], NoError> in
-+            guard let channelId = dossier.personalChannelId else {
-+                return .single([])
-+            }
-+            let seed = [Hit(title: "قناته الشخصية", link: nil, confidence: .confirmed, note: "من البروفايل")]
-+            let inputChannel = Api.InputChannel.inputChannel(Api.InputChannel(channelId: Int64(channelId), accessHash: 0))
-+            return network.request(Api.functions.channels.getFullChannel(channel: inputChannel))
-+            |> map { detail -> [Hit] in
-+                guard case let .channelFull(channelFull) = detail, let linked = channelFull.linkedChatId else {
-+                    return seed
-+                }
-+                var result = seed
-+                result.append(Hit(title: "جروب مرتبط بقناته", link: nil, confidence: .likely, note: "من القناة"))
-+                return result
-+            }
-+            |> `catch` { _ in .single(seed) }
-+        }
-+
-+        // 4. Every chat a story was posted to.
-+        let stories = network.request(Api.functions.stories.getPeerStories(peer: .user(Api.User.user(id: userId, accessHash: accessHash))))
-+        |> map { result -> [Hit] in
-+            guard case let .peerStories(payload) = result else {
-+                return []
-+            }
-+            var seen = Set<Int64>()
-+            var hits: [Hit] = []
-+            for item in payload.stories {
-+                guard case let .storyItem(raw) = item, let storyPeer = raw.peer else {
-+                    continue
-+                }
-+                guard case let .channel(channel) = storyPeer else {
-+                    continue
-+                }
-+                guard seen.insert(channel.id).inserted else {
-+                    continue
-+                }
-+                hits.append(Hit(title: channel.title, link: channel.username.map { "https://t.me/\($0)" }, confidence: .likely, note: "نشر قصة فيه"))
-+            }
-+            return hits
-+        }
-+        |> `catch` { _ in .single([]) }
-+
-+        // 5. Search built from their own profile words.
-+        let keyword = full
-+        |> mapToSignal { dossier -> Signal<[Hit], NoError> in
-+            let terms = searchTerms(for: dossier)
-+            guard !terms.isEmpty else {
-+                return .single([])
-+            }
-+            return search(network: network, terms: terms)
-+        }
-+
-+        return combineLatest(full, known, chain, stories, keyword)
-+        |> map { base, knownCount, chainHits, storyHits, keywordHits in
-+            var result = base
-+            var seen = Set<String>()
-+            for hit in chainHits + storyHits + keywordHits where seen.insert(hit.title).inserted {
-+                result.hits.append(hit)
-+            }
-+            result.known = knownCount
-+            result.missing = max(0, result.commonCount - knownCount)
-+            return result
-+        }
-+    }
-+
-+    // MARK: - pieces
-+
-+    private static func countCommonChats(network: Network, inputUser: Api.InputUser) -> Signal<Int32, NoError> {
 +        return Signal { subscriber in
-+            var total: Int32 = 0
-+            var maxId: Int32 = 0
++            var dossier = Dossier.empty
 +            var cancelled = false
 +            let disposable = MetaDisposable()
++            var personalChannelId: Int32?
++            var personalChannelAccessHash: Int64?
++            var personalChannelTitle: String?
++            var personalChannelLink: String?
 +
-+            func page() {
++            func finish() {
 +                if cancelled {
 +                    return
 +                }
-+                let request = network.request(Api.functions.messages.getCommonChats(userId: inputUser, maxId: maxId, limit: 100))
-+                |> map { result -> Bool in
-+                    guard case let .chats(chats) = result else {
-+                        return false
-+                    }
-+                    total += Int32(chats.count)
-+                    for chat in chats {
-+                        switch chat {
-+                        case let .chat(value):
-+                            maxId = max(maxId, Int32(clamping: value.id))
-+                        case let .channel(value):
-+                            maxId = max(maxId, Int32(clamping: value.id))
-+                        default:
-+                            break
-+                        }
-+                    }
-+                    return chats.count == 100
-+                }
-+                |> `catch` { _ in .single(false) }
-+
-+                disposable.set(request.start(next: { more in
-+                    if more {
-+                        Queue.mainQueue().after(pacing, {
-+                            page()
-+                        })
-+                    } else {
-+                        subscriber.putNext(total)
-+                        subscriber.putCompletion()
-+                    }
-+                }))
++                subscriber.putNext(dossier)
++                subscriber.putCompletion()
 +            }
-+            page()
 +
-+            return ActionDisposable {
-+                cancelled = true
-+                disposable.dispose()
-+            }
-+        }
-+    }
-+
-+    private static func searchTerms(for dossier: Dossier) -> [String] {
-+        var terms: [String] = []
-+        if let location = dossier.location, location.count >= 3 {
-+            terms.append(location)
-+        }
-+        if let about = dossier.about {
-+            terms.append(contentsOf: about.split(separator: " ").prefix(3).map(String.init))
-+        }
-+        return Array(Set(terms.filter { $0.count >= 3 }))
-+    }
-+
-+    private static func search(network: Network, terms: [String]) -> Signal<[Hit], NoError> {
-+        return Signal { subscriber in
-+            var collected: [Hit] = []
-+            var index = 0
-+            var cancelled = false
-+            let disposable = MetaDisposable()
-+
-+            func next() {
-+                if cancelled || index >= terms.count {
-+                    subscriber.putNext(collected)
-+                    subscriber.putCompletion()
++            func stepChannel() {
++                guard let channelId = personalChannelId else {
++                    finish()
 +                    return
 +                }
-+                let term = terms[index]
-+                index += 1
++                if let title = personalChannelTitle {
++                    dossier.hits.append(Hit(title: title, link: personalChannelLink, confidence: .confirmed, note: "قناته الشخصية"))
++                }
++                let accessHash = personalChannelAccessHash ?? 0
++                let inputChannel = Api.InputChannel.inputChannel(channelId: Int64(channelId), accessHash: accessHash)
++                let request = soft(network.request(Api.functions.channels.getFullChannel(channel: inputChannel)))
++                disposable.set(request.start(next: { result in
++                    if let result = result, case let .channelFull(full) = result, let linked = full.linkedChatId {
++                        dossier.hits.append(Hit(title: "جروب مرتبط بقناته", link: nil, confidence: .likely, note: "من القناة #\(linked)"))
++                    }
++                    finish()
++                }))
++            }
 +
-+                let request = network.request(Api.functions.contacts.search(q: term, limit: 20))
-+                |> map { result -> Void in
-+                    guard case let .found(found) = result else {
++            func stepCommon() {
++                func page(maxId: Int64, total: Int32) {
++                    if cancelled {
 +                        return
 +                    }
-+                    for chat in found.chats {
-+                        if case let .channel(channel) = chat {
-+                            collected.append(Hit(title: channel.title, link: channel.username.map { "https://t.me/\($0)" }, confidence: .candidate, note: "بحث: \(term)"))
++                    let request = soft(network.request(Api.functions.messages.getCommonChats(userId: inputUser, maxId: maxId, limit: 100)))
++                    disposable.set(request.start(next: { result in
++                        guard let result = result, case let .chats(payload) = result else {
++                            dossier.known = total
++                            dossier.missing = max(0, dossier.commonCount - total)
++                            Queue.mainQueue().after(pacing, {
++                                stepChannel()
++                            })
++                            return
++                        }
++                        let chats = payload.chats
++                        var next = maxId
++                        for chat in chats {
++                            switch chat {
++                            case let .chat(value):
++                                next = max(next, value.id)
++                            case let .channel(value):
++                                next = max(next, value.id)
++                            default:
++                                break
++                            }
++                        }
++                        let newTotal = total + Int32(chats.count)
++                        if chats.count == 100 {
++                            Queue.mainQueue().after(pacing, {
++                                page(maxId: next, total: newTotal)
++                            })
++                        } else {
++                            dossier.known = newTotal
++                            dossier.missing = max(0, dossier.commonCount - newTotal)
++                            Queue.mainQueue().after(pacing, {
++                                stepChannel()
++                            })
++                        }
++                    }))
++                }
++                page(maxId: 0, total: 0)
++            }
++
++            func stepProfile() {
++                let request = soft(network.request(Api.functions.users.getFullUser(id: inputUser)))
++                disposable.set(request.start(next: { result in
++                    if let result = result, case let .userFull(wrapper) = result {
++                        let inner = wrapper.fullUser
++                        dossier.about = inner.about
++                        dossier.commonCount = inner.commonChatsCount
++                        dossier.giftsCount = inner.stargiftsCount ?? 0
++                        dossier.unofficialRisk = inner.unofficialSecurityRisk ?? false
++                        dossier.rating = inner.starsRating.flatMap { $0.level }
++                        if let birthday = inner.birthday {
++                            var text = "\(birthday.day)/\(birthday.month)"
++                            if let year = birthday.year {
++                                text += "/\(year)"
++                            }
++                            dossier.birthday = text
++                        }
++                        dossier.workHours = inner.businessWorkHours?.timezone
++                        dossier.location = inner.businessLocation?.address
++                        dossier.greeting = inner.businessGreetingMessage?.message
++                        personalChannelId = inner.personalChannelId
++                        if let channelId = inner.personalChannelId {
++                            for chat in wrapper.chats {
++                                if case let .channel(value) = chat, value.id == Int64(channelId) {
++                                    personalChannelAccessHash = value.accessHash
++                                    personalChannelTitle = value.title
++                                    personalChannelLink = value.username.map { "https://t.me/\($0)" }
++                                }
++                            }
 +                        }
 +                    }
-+                }
-+                |> `catch` { _ in .single(()) }
-+
-+                disposable.set(request.start(next: { _ in
 +                    Queue.mainQueue().after(pacing, {
-+                        next()
++                        stepCommon()
 +                    })
 +                }))
 +            }
-+            next()
++
++            Queue.mainQueue().after(pacing, {
++                stepProfile()
++            })
 +
 +            return ActionDisposable {
 +                cancelled = true
