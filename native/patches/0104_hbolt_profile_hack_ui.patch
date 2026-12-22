@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000..b7d3e9a09
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHackController.swift
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,177 @@
 +import Foundation
 +import UIKit
 +import AccountContext
