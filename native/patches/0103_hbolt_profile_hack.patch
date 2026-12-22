@@ -1,6 +1,6 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f44
+index 000000000..3a91c7f45
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 @@ -0,0 +1,203 @@
@@ -77,7 +77,7 @@ index 000000000..3a91c7f44
 +
 +        let network = context.account.network
 +        let userId = user.id.id
-+        let inputUser = Api.InputUser.inputUser(userId: userId, accessHash: accessHash)
++        let inputUser = Api.InputUser.inputUser(Api.InputUser.Cons_inputUser(userId: userId, accessHash: accessHash))
 +
 +        return Signal { subscriber in
 +            var dossier = Dossier.empty
@@ -105,7 +105,7 @@ index 000000000..3a91c7f44
 +                    dossier.hits.append(Hit(title: title, link: personalChannelLink, confidence: .confirmed, note: "قناته الشخصية"))
 +                }
 +                let accessHash = personalChannelAccessHash ?? 0
-+                let inputChannel = Api.InputChannel.inputChannel(channelId: Int64(channelId), accessHash: accessHash)
++                let inputChannel = Api.InputChannel.inputChannel(Api.InputChannel.Cons_inputChannel(channelId: Int64(channelId), accessHash: accessHash))
 +                let request = soft(network.request(Api.functions.channels.getFullChannel(channel: inputChannel)))
 +                disposable.set(request.start(next: { result in
 +                    if let result = result, case let .channelFull(full) = result, let linked = full.linkedChatId {
