@@ -1,9 +1,9 @@
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
 new file mode 100644
-index 000000000..3a91c7f45
+index 000000000..3a91c7f46
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTProfileHack.swift
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,186 @@
 +import Foundation
 +import AccountContext
 +import TelegramCore
@@ -15,7 +15,7 @@ index 000000000..3a91c7f45
 +///
 +/// Shared chats are the baseline, not the answer: the dossier reports
 +/// `commonChatsCount - known`, i.e. how many of that person's chats are still hidden from us.
-+/// Their personal channel and the group linked to it are resolved to close part of the gap.
++/// Their personal channel is resolved from the profile to close part of the gap.
 +///
 +/// Nothing here joins a chat or registers a read, so browsing leaves no trace.
 +public final class HBOLTProfileHack {
@@ -76,15 +76,12 @@ index 000000000..3a91c7f45
 +        }
 +
 +        let network = context.account.network
-+        let userId = user.id.id
-+        let inputUser = Api.InputUser.inputUser(Api.InputUser.Cons_inputUser(userId: userId, accessHash: accessHash))
++        let inputUser = Api.InputUser.inputUser(Api.InputUser.Cons_inputUser(userId: user.id.id.internalGetInt64Value(), accessHash: accessHash.value))
 +
 +        return Signal { subscriber in
 +            var dossier = Dossier.empty
 +            var cancelled = false
 +            let disposable = MetaDisposable()
-+            var personalChannelId: Int32?
-+            var personalChannelAccessHash: Int64?
 +            var personalChannelTitle: String?
 +            var personalChannelLink: String?
 +
@@ -97,22 +94,10 @@ index 000000000..3a91c7f45
 +            }
 +
 +            func stepChannel() {
-+                guard let channelId = personalChannelId else {
-+                    finish()
-+                    return
-+                }
 +                if let title = personalChannelTitle {
 +                    dossier.hits.append(Hit(title: title, link: personalChannelLink, confidence: .confirmed, note: "قناته الشخصية"))
 +                }
-+                let accessHash = personalChannelAccessHash ?? 0
-+                let inputChannel = Api.InputChannel.inputChannel(Api.InputChannel.Cons_inputChannel(channelId: Int64(channelId), accessHash: accessHash))
-+                let request = soft(network.request(Api.functions.channels.getFullChannel(channel: inputChannel)))
-+                disposable.set(request.start(next: { result in
-+                    if let result = result, case let .channelFull(full) = result, let linked = full.linkedChatId {
-+                        dossier.hits.append(Hit(title: "جروب مرتبط بقناته", link: nil, confidence: .likely, note: "من القناة #\(linked)"))
-+                    }
-+                    finish()
-+                }))
++                finish()
 +            }
 +
 +            func stepCommon() {
@@ -179,11 +164,9 @@ index 000000000..3a91c7f45
 +                        dossier.workHours = inner.businessWorkHours?.timezone
 +                        dossier.location = inner.businessLocation?.address
 +                        dossier.greeting = inner.businessGreetingMessage?.message
-+                        personalChannelId = inner.personalChannelId
 +                        if let channelId = inner.personalChannelId {
 +                            for chat in wrapper.chats {
 +                                if case let .channel(value) = chat, value.id == Int64(channelId) {
-+                                    personalChannelAccessHash = value.accessHash
 +                                    personalChannelTitle = value.title
 +                                    personalChannelLink = value.username.map { "https://t.me/\($0)" }
 +                                }
