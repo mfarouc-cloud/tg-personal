@@ -1,0 +1,105 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+index 582bfad..1b3eefb 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+@@ -146,7 +146,7 @@ public extension HBOLTSettings {
+         }
+     }
+ 
+-    private static func hboltDrainServerMedia(account: Account, inputPeer: Api.InputPeer, isForum: Bool, threadId: Int64?, filter: Api.MessagesFilter, aboveId: Int32, offsetId: Int32, accumulated: [MessageId]) -> Signal<[MessageId], NoError> {
++    private static func hboltDrainServerMedia(account: Account, inputPeer: Api.InputPeer, isForum: Bool, threadId: Int64?, filter: Api.MessagesFilter, aboveId: Int32, offsetId: Int32, accumulated: [MessageId], retriesLeft: Int = 8) -> Signal<[MessageId], NoError> {
+         var flags: Int32 = 0
+         var topMsgId: Int32?
+         if let threadId = threadId {
+@@ -155,11 +155,31 @@ public extension HBOLTSettings {
+         }
+         let accountPeerId = account.peerId
+         return account.network.request(Api.functions.messages.search(flags: flags, peer: inputPeer, q: "", fromId: nil, savedPeerId: nil, savedReaction: nil, topMsgId: topMsgId, filter: filter, minDate: 0, maxDate: Int32.max - 1, offsetId: offsetId, addOffset: 0, limit: 100, maxId: Int32.max - 1, minId: aboveId, hash: 0))
+-        |> map(Optional.init)
+-        |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in
+-            return .single(nil)
++        |> map { messages -> (Api.messages.Messages?, Double?) in
++            return (messages, nil)
+         }
+-        |> mapToSignal { result -> Signal<[MessageId], NoError> in
++        |> `catch` { error -> Signal<(Api.messages.Messages?, Double?), NoError> in
++            // HBOLT 0100: never silently truncate on an error — that was the cause of "Select all" missing
++            // items (e.g. 1009 of 1155 links). FLOOD_WAIT_n => wait n seconds and retry the SAME page; any
++            // other transient error => short backoff and retry. Only give up after the retry budget.
++            let text: String = error.errorDescription
++            var wait = 4.0
++            let floodPrefix = "FLOOD_WAIT_"
++            if text.hasPrefix(floodPrefix), let seconds = Int(text.dropFirst(floodPrefix.count)) {
++                wait = Double(seconds) + 1.0
++            }
++            return .single((nil, wait))
++        }
++        |> mapToSignal { result, retryDelay -> Signal<[MessageId], NoError> in
++            if let retryDelay = retryDelay {
++                if retriesLeft <= 0 {
++                    return .single(accumulated)
++                }
++                return (Signal<Void, NoError>.single(Void()) |> delay(min(retryDelay, 90.0), queue: Queue.concurrentDefaultQueue()))
++                |> mapToSignal { _ -> Signal<[MessageId], NoError> in
++                    return hboltDrainServerMedia(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, filter: filter, aboveId: aboveId, offsetId: offsetId, accumulated: accumulated, retriesLeft: retriesLeft - 1)
++                }
++            }
+             guard let result = result else {
+                 return .single(accumulated)
+             }
+@@ -210,7 +230,7 @@ public extension HBOLTSettings {
+                 guard let lowest = lowest, !ids.isEmpty, lowest > aboveId + 1 else {
+                     return .single(next)
+                 }
+-                return hboltDrainServerMedia(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, filter: filter, aboveId: aboveId, offsetId: lowest, accumulated: next)
++                return hboltDrainServerMedia(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, filter: filter, aboveId: aboveId, offsetId: lowest, accumulated: next, retriesLeft: 8)
+             }
+         }
+     }
+@@ -326,14 +346,32 @@ public extension HBOLTSettings {
+     // HBOLT 0098: page the whole history, newest -> oldest. Returns (items stored, topId) where topId is
+     // the chat's newest id and is non-nil ONLY when the read reached the top cleanly (safe to clear holes
+     // up to it). A network error returns nil topId so the caller leaves the holes in place.
+-    private static func hboltDrainFullHistory(account: Account, inputPeer: Api.InputPeer, isForum: Bool, threadId: Int64?, offsetId: Int32, topId: Int32?, count: Int) -> Signal<(Int, Int32?), NoError> {
++    private static func hboltDrainFullHistory(account: Account, inputPeer: Api.InputPeer, isForum: Bool, threadId: Int64?, offsetId: Int32, topId: Int32?, count: Int, retriesLeft: Int = 8) -> Signal<(Int, Int32?), NoError> {
+         let accountPeerId = account.peerId
+         return account.network.request(Api.functions.messages.getHistory(peer: inputPeer, offsetId: offsetId, offsetDate: 0, addOffset: 0, limit: 100, maxId: Int32.max - 1, minId: 0, hash: 0))
+-        |> map(Optional.init)
+-        |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in
+-            return .single(nil)
++        |> map { messages -> (Api.messages.Messages?, Double?) in
++            return (messages, nil)
+         }
+-        |> mapToSignal { result -> Signal<(Int, Int32?), NoError> in
++        |> `catch` { error -> Signal<(Api.messages.Messages?, Double?), NoError> in
++            // HBOLT 0100: wait out FLOOD_WAIT and retry the same page instead of stopping the fill early.
++            let text: String = error.errorDescription
++            var wait = 4.0
++            let floodPrefix = "FLOOD_WAIT_"
++            if text.hasPrefix(floodPrefix), let seconds = Int(text.dropFirst(floodPrefix.count)) {
++                wait = Double(seconds) + 1.0
++            }
++            return .single((nil, wait))
++        }
++        |> mapToSignal { result, retryDelay -> Signal<(Int, Int32?), NoError> in
++            if let retryDelay = retryDelay {
++                if retriesLeft <= 0 {
++                    return .single((count, nil))
++                }
++                return (Signal<Void, NoError>.single(Void()) |> delay(min(retryDelay, 90.0), queue: Queue.concurrentDefaultQueue()))
++                |> mapToSignal { _ -> Signal<(Int, Int32?), NoError> in
++                    return hboltDrainFullHistory(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, offsetId: offsetId, topId: topId, count: count, retriesLeft: retriesLeft - 1)
++                }
++            }
+             guard let result = result else {
+                 return .single((count, nil))
+             }
+@@ -392,7 +430,7 @@ public extension HBOLTSettings {
+                     // Empty or short page => reached the top cleanly.
+                     return .single((total, newTop))
+                 }
+-                return hboltDrainFullHistory(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, offsetId: lowest, topId: newTop, count: total)
++                return hboltDrainFullHistory(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, offsetId: lowest, topId: newTop, count: total, retriesLeft: 8)
+             }
+         }
+     }

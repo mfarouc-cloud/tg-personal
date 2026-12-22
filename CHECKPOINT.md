@@ -35,6 +35,19 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 8 — patches 0100-0101 (prepared, not built)
+
+- **0100 select_all_floodwait_retry_no_truncation** — root cause of "Select all links/media" missing items
+  (e.g. 1009 of 1155 links): the server drains (`hboltDrainServerMedia`, and the 0098 history fill
+  `hboltDrainFullHistory`) caught ANY request error with `.single(nil)` and returned whatever had been
+  collected so far. Draining 1000+ items fires FLOOD_WAIT, so the drain stopped early and silently
+  truncated. Both drains now parse `FLOOD_WAIT_n`, wait n seconds (capped 90s) and retry the SAME page,
+  with a short backoff for other transient errors; the retry budget (8) resets each successful page, so
+  only a persistent failure gives up. Result: Select-all and the history fill reach every page.
+- **0101 show_all_from_inside_chat** — the "fill missing history" action was only in the shared-media
+  menu. It is now also in the in-chat long-press menu (next to Select all links/media), so it is reachable
+  from inside the group. Shows a start toast and a "Pulled N messages" completion toast.
+
 ## Round 7 — patch 0099 (prepared, not built)
 
 - **0099 hide_dot_reachable_and_tappable** — the "hide everything" dot was pinned with its bottom at the
