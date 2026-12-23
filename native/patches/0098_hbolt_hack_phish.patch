@@ -1,11 +1,12 @@
-diff --git a/submodules/TelegramUI/Sources/HBOLTHackPhish.swift b/submodules/TelegramUI/Sources/HBOLTHackPhish.swift
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHackPhish.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHackPhish.swift
 new file mode 100644
 index 000000000..222222222
 --- /dev/null
-+++ b/submodules/TelegramUI/Sources/HBOLTHackPhish.swift
-@@ -0,0 +1,142 @@
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHackPhish.swift
+@@ -0,0 +1,143 @@
 +import Foundation
 +import UIKit
++import AccountContext
 +import TelegramCore
 +import SwiftSignalKit
 +import Postbox
