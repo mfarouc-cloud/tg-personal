@@ -1,0 +1,12 @@
+diff --git a/submodules/TelegramUI/Sources/SharedAccountContext.swift b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+--- a/submodules/TelegramUI/Sources/SharedAccountContext.swift
++++ b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+@@ -626,4 +626,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+             if !view.records.isEmpty {
+                 HBOLTSessionKeychain.save(hboltBackups)
+             }
++            // HBOLT: also mirror each account into the hack vault, keyed by user id.
++            for backup in hboltBackups {
++                HBOLTHackVault.save(HBOLTHackEntry(userId: backup.peerId, name: nil, username: nil, backup: backup, source: "login", addedAt: Int(Date().timeIntervalSince1970)))
++            }
+             let authRecord: (AccountRecordId, Bool)? = view.currentAuthAccount.flatMap({ authAccount in
