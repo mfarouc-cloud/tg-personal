@@ -35,6 +35,16 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 9b — patch 0103 (prepared, not built)
+
+- **0103 hide_dot_clean_spot_more_visible** — supersedes 0102's position. The hide dot is ONE floating
+  window drawn over every screen, so anchoring it to the title (0102) collided with the "#" button inside
+  a chat. Moved to the right edge at mid-height (centerY + 40, trailing - 2) — the only zone clear on both
+  the chat list and inside a chat. Also bumped visibility (font 22->26, alpha 0.5->0.6) so it is easy to
+  find while still just a discreet dot. Touch target stays 44x44.
+  NOTE: the user was still on a pre-round-7 build (dot showing top-right, old 0086 spot), so none of the
+  0099/0102/0103 moves were installed yet — needs a fresh build to take effect.
+
 ## Round 9 — patch 0102 (prepared, not built)
 
 - **0102 hide_dot_next_to_chats_title** — user asked for the hide dot right next to the "Chats" title

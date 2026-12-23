@@ -1,0 +1,33 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+index e3fb473..20fef17 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -129,20 +129,20 @@ private final class HBOLTHideButtonController: UIViewController {
+         button.translatesAutoresizingMaskIntoConstraints = false
+         button.setTitle("\u{00B7}", for: .normal)
+         button.setTitleColor(.tertiaryLabel, for: .normal)
+-        button.titleLabel?.font = UIFont.systemFont(ofSize: 22.0, weight: .bold)
++        button.titleLabel?.font = UIFont.systemFont(ofSize: 26.0, weight: .bold)
+         button.backgroundColor = .clear
+-        button.alpha = 0.5
++        button.alpha = 0.6
+         button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+         self.view.addSubview(button)
+-        // HBOLT 0102: the dot sits just to the RIGHT of the centered navigation title ("Chats"), at the
+-        // title's own height. That height is inside the safe area (the nav bar, not the status-bar strip),
+-        // so taps register, and centerX + 40 lands it right next to the trailing "s" without colliding with
+-        // the compose / stories buttons near the right edge. Touch area stays a full 44x44.
++        // HBOLT 0103: next-to-title (0102) collided with the "#" button inside a chat — this is ONE floating
++        // window drawn over every screen, so a spot tied to the title cannot be right everywhere. The right
++        // edge at mid-height is the only zone clear on both the chat list and inside a chat (no title, no
++        // "#", no compose buttons there). Slightly larger / less faint so it is easy to find. Still 44x44.
+         NSLayoutConstraint.activate([
+             button.widthAnchor.constraint(equalToConstant: 44.0),
+             button.heightAnchor.constraint(equalToConstant: 44.0),
+-            button.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.centerXAnchor, constant: 40.0),
+-            button.centerYAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 22.0)
++            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -2.0),
++            button.centerYAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.centerYAnchor, constant: 40.0)
+         ])
+     }
+ 
