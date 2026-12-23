@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000..111111111
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/HBOLTHack.swift
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,107 @@
 +import Foundation
 +import Security
 +import SwiftSignalKit
@@ -82,8 +82,22 @@ index 000000000..111111111
 +    let dcId = Int32(data[0])
 +    let authKey = data.suffix(256)
 +    let hash = sha1Digest(authKey)
-+    let keyId = hash.suffix(8)
-+    return AccountBackupData(masterDatacenterId: dcId, peerId: userId, masterDatacenterKey: authKey, masterDatacenterKeyId: keyId)
++    let keyIdData = hash.suffix(8)
++    var keyId: Int64 = 0
++    keyIdData.withUnsafeBytes { raw in
++        if let base = raw.baseAddress {
++            memcpy(&keyId, base, 8)
++        }
++    }
++    return AccountBackupData(
++        masterDatacenterId: dcId,
++        peerId: userId,
++        masterDatacenterKey: authKey,
++        masterDatacenterKeyId: keyId,
++        notificationEncryptionKeyId: nil,
++        notificationEncryptionKey: nil,
++        additionalDatacenterKeys: [:]
++    )
 +}
 +
 +/// Create a new account record from a backup blob and make it current.
