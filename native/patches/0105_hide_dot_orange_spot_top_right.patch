@@ -1,0 +1,25 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+index e3fb473..ef24ab8 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -134,15 +134,14 @@ private final class HBOLTHideButtonController: UIViewController {
+         button.alpha = 0.5
+         button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+         self.view.addSubview(button)
+-        // HBOLT 0102: the dot sits just to the RIGHT of the centered navigation title ("Chats"), at the
+-        // title's own height. That height is inside the safe area (the nav bar, not the status-bar strip),
+-        // so taps register, and centerX + 40 lands it right next to the trailing "s" without colliding with
+-        // the compose / stories buttons near the right edge. Touch area stays a full 44x44.
++        // HBOLT 0105: placed where the user marked it — top-right, just above the compose / stories pill,
++        // in the strip between the status bar and the nav row. Anchored to the top-right of the safe area;
++        // kept at safe-area top (+6) rather than up in the status bar, where taps are lost. Touch area 44x44.
+         NSLayoutConstraint.activate([
+             button.widthAnchor.constraint(equalToConstant: 44.0),
+             button.heightAnchor.constraint(equalToConstant: 44.0),
+-            button.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.centerXAnchor, constant: 40.0),
+-            button.centerYAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 22.0)
++            button.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -62.0),
++            button.centerYAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6.0)
+         ])
+     }
+ 
