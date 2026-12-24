@@ -1,0 +1,32 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+index 3e8ace0..a87724b 100644
+--- a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+@@ -235,18 +235,24 @@ private func hboltDownloadThenSendGroup(account: Account, peerId: PeerId, items:
+         // A lone survivor of an album must not carry a grouping key (single-item "album").
+         let keepKey = ready.count >= 2
+         var converted: [EnqueueMessage] = []
++        var sentSourceIds = Set<MessageId>()
+         for item in ready {
+             if let message = hboltConvertForward(account: account, toPeerId: peerId, message: item.message, threadId: item.threadId, attributes: item.attributes, correlationId: item.correlationId, localGroupingKey: keepKey ? item.localGroupingKey : nil, viewOnce: item.viewOnce) {
+                 converted.append(message)
++                sentSourceIds.insert(item.message.id)
+             }
+         }
+         var result: Signal<Never, NoError> = .complete()
+         if !converted.isEmpty {
+             result = enqueueMessages(account: account, peerId: peerId, messages: converted) |> ignoreValues
+         }
+-        let dropped = items.count - converted.count
+-        if dropped > 0 {
+-            result = result |> then(hboltReportToSaved(account: account, targetPeerId: peerId, text: "⚠️ \(dropped) item(s) from a protected chat could not be downloaded, so they were NOT forwarded. Open them once (so they download) and forward again."))
++        // HBOLT: zero-loss. Items that could not be downloaded here are NOT silently skipped any more
++        // — they are handed to the durable transfer engine (reference-first, re-upload fallback) which
++        // retries them and, if still failing, keeps them for a manual Resume instead of dropping them.
++        let droppedItems = items.filter { !sentSourceIds.contains($0.message.id) }
++        if !droppedItems.isEmpty {
++            let droppedIds = droppedItems.map { $0.message.id }
++            result = result |> then(hboltSelectedBulkForward(account: account, messageIds: droppedIds, toPeerId: peerId, toThreadId: nil))
+         }
+         return result
+     }

@@ -1,0 +1,69 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+index 39945a0..cb6340e 100644
+--- a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+@@ -267,7 +267,11 @@ private func hboltStartDeferred(account: Account, peerId: PeerId, units: [[HBOLT
+     |> mapToSignal { _ -> Signal<Never, NoError> in
+         return work
+     }
++    // HBOLT: count this protected-forward run as active transfer work so SharedWakeupManager keeps
++    // the network + DB alive in the background while its downloads run.
++    HBOLTCleanSaveActivity.shared.begin()
+     hboltDeferredSends.add((run |> afterDisposed {
++        HBOLTCleanSaveActivity.shared.end()
+         done.set(.single(Void()))
+     }).start(completed: {
+         done.set(.single(Void()))
+diff --git a/submodules/TelegramUI/Sources/SharedWakeupManager.swift b/submodules/TelegramUI/Sources/SharedWakeupManager.swift
+index b7c6949..c10af56 100644
+--- a/submodules/TelegramUI/Sources/SharedWakeupManager.swift
++++ b/submodules/TelegramUI/Sources/SharedWakeupManager.swift
+@@ -77,10 +77,13 @@ public final class SharedWakeupManager {
+     private var allowBackgroundTimeExtensionDeadline: Double?
+     private var allowBackgroundTimeExtensionDeadlineTimer: SwiftSignalKit.Timer?
+     private var isInBackgroundExtension: Bool = false
++    // HBOLT: true while a Clean Save / transfer is running, so background DB + network stay up.
++    private var hboltTransferActive: Bool = false
+     
+     private var accountSettingsDisposable: Disposable?
+     private var inForegroundDisposable: Disposable?
+     private var hasActiveAudioSessionDisposable: Disposable?
++    private var hboltTransferActiveDisposable: Disposable?
+     private var tasksDisposable: Disposable?
+     private var pendingMediaUploadsDisposable: Disposable?
+     private var pendingStoryUploadsDisposable: Disposable?
+@@ -176,6 +179,17 @@ public final class SharedWakeupManager {
+             strongSelf.hasActiveAudioSession = value
+             strongSelf.checkTasks()
+         })
++
++        // HBOLT: keep the process fully awake (DB transactions + network) while a transfer runs,
++        // even in the background. Mirrors the audio-session gate so checkTasks() re-evaluates.
++        self.hboltTransferActiveDisposable = (HBOLTCleanSaveActivity.shared.isActive
++        |> deliverOnMainQueue).startStrict(next: { [weak self] value in
++            guard let strongSelf = self else {
++                return
++            }
++            strongSelf.hboltTransferActive = value
++            strongSelf.checkTasks()
++        })
+         
+         self.managedPausedInBackgroundPlayer = combineLatest(queue: .mainQueue(), mediaManager.activeGlobalMediaPlayerAccountId, inForeground).startStrict(next: { [weak mediaManager] accountAndActive, inForeground in
+             guard let mediaManager = mediaManager else {
+@@ -358,6 +372,7 @@ public final class SharedWakeupManager {
+         self.accountSettingsDisposable?.dispose()
+         self.inForegroundDisposable?.dispose()
+         self.hasActiveAudioSessionDisposable?.dispose()
++        self.hboltTransferActiveDisposable?.dispose()
+         self.tasksDisposable?.dispose()
+         self.pendingMediaUploadsDisposable?.dispose()
+         self.pendingStoryUploadsDisposable?.dispose()
+@@ -1135,7 +1150,7 @@ public final class SharedWakeupManager {
+     private func updateAccounts(hasTasks: Bool, endTaskAfterTransactionsComplete: UIBackgroundTaskIdentifier?) {
+         let hasBackgroundLocationTask = self.accountsAndTasks.contains(where: { $0.2.backgroundLocation })
+         
+-        if self.inForeground || self.hasActiveAudioSession || self.isInBackgroundExtension || self.backgroundProcessingTaskId != nil || self.backgroundStoryProcessingTaskId != nil || hasBackgroundLocationTask || (hasTasks && self.currentExternalCompletion != nil) || self.activeExplicitExtensionTimer != nil || self.silenceAudioRenderer != nil {
++        if self.inForeground || self.hasActiveAudioSession || self.isInBackgroundExtension || self.backgroundProcessingTaskId != nil || self.backgroundStoryProcessingTaskId != nil || hasBackgroundLocationTask || (hasTasks && self.currentExternalCompletion != nil) || self.activeExplicitExtensionTimer != nil || self.silenceAudioRenderer != nil || self.hboltTransferActive {
+             Logger.shared.log("Wakeup", "enableBeginTransactions: true (active)")
+             
+             for (account, primary, tasks) in self.accountsAndTasks {
