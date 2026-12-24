@@ -23,7 +23,7 @@ index 582bfad..1b3eefb 100644
          }
 -        |> mapToSignal { result -> Signal<[MessageId], NoError> in
 +        |> `catch` { error -> Signal<(Api.messages.Messages?, Double?), NoError> in
-+            // HBOLT 0100: never silently truncate on an error — that was the cause of "Select all" missing
++            // HBOLT 0099: never silently truncate on an error — that was the cause of "Select all" missing
 +            // items (e.g. 1009 of 1155 links). FLOOD_WAIT_n => wait n seconds and retry the SAME page; any
 +            // other transient error => short backoff and retry. Only give up after the retry budget.
 +            let text: String = error.errorDescription
@@ -72,7 +72,7 @@ index 582bfad..1b3eefb 100644
          }
 -        |> mapToSignal { result -> Signal<(Int, Int32?), NoError> in
 +        |> `catch` { error -> Signal<(Api.messages.Messages?, Double?), NoError> in
-+            // HBOLT 0100: wait out FLOOD_WAIT and retry the same page instead of stopping the fill early.
++            // HBOLT 0099: wait out FLOOD_WAIT and retry the same page instead of stopping the fill early.
 +            let text: String = error.errorDescription
 +            var wait = 4.0
 +            let floodPrefix = "FLOOD_WAIT_"

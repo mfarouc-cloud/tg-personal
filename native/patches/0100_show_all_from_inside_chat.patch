@@ -6,7 +6,7 @@ index a6ac38e..6813aa9 100644
                          interfaceInteraction.beginMessageSelection(ids, { _ in })
                      })
                  })))
-+                // HBOLT 0101: reach the "fill the whole chat from the server" action from inside the chat
++                // HBOLT 0100: reach the "fill the whole chat from the server" action from inside the chat
 +                // itself (long-press any message), not only from the shared-media menu. It pages the real
 +                // history (messages / media / links) into this chat and only then clears the gaps.
 +                actions.append(.action(ContextMenuActionItem(text: "⬇️ Show all of this chat (fill missing history)", icon: { theme in
