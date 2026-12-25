@@ -1,0 +1,68 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+index 7001b3a..a1e6591 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+@@ -277,6 +277,18 @@ public extension HBOLTSettings {
+         return false
+     }
+ 
++    /// HBOLT 0097: force-pull the WHOLE chat's media and links onto this device. A chat whose history
++    /// was never fully loaded (e.g. a personal storage group you never scrolled to the top of) then
++    /// shows everything in its Media / Links tabs and can be fully selected / collected. Reads from the
++    /// server and stores locally; it opens / joins / fetches nothing from the links themselves.
++    /// Returns how many media + link items were stored.
++    static func hboltDownloadAllMediaAndLinks(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<Int, NoError> {
++        return allMediaIdsFromServer(account: account, peerId: peerId, threadId: threadId, tags: hboltMediaTags + [.webPage])
++        |> map { ids -> Int in
++            return ids.count
++        }
++    }
++
+     static func allMediaIds(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
+         return account.postbox.transaction { transaction -> [MessageId] in
+             var indices = Set<MessageIndex>()
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+index df291a0..bb944a2 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+@@ -358,6 +358,12 @@ extension PeerInfoScreenNode {
+                     a(.default)
+                     self?.hboltCleanSaveResumeTap()
+                 })))
++                items.append(.action(ContextMenuActionItem(text: "⬇️ Download all media & links here", icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.contextMenu.primaryColor)
++                }, action: { [weak self] _, a in
++                    a(.default)
++                    self?.hboltDownloadEverythingTap()
++                })))
+                 items.append(.action(ContextMenuActionItem(text: "📦 Collect media from many chats → one chat", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.contextMenu.primaryColor)
+                 }, action: { [weak self] _, a in
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+index b23cbce..e602359 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+@@ -571,6 +571,23 @@ extension PeerInfoScreenNode {
+ 
+     // HBOLT: Sonic Bulk — 1-tap, no Albums/Singles dialog, straight to the target picker. Forwards
+     // ALL media (photos + videos) via the isolated producer-consumer fast-lane pipeline.
++    // HBOLT 0097: pull every media item and link in this chat onto the device, for a chat whose history
++    // was never fully loaded (media / links "missing" even though nobody deleted them).
++    func hboltDownloadEverythingTap() {
++        let account = self.context.account
++        let peerId = self.peerId
++        let threadId = self.chatLocation.threadId
++        self.hboltShowToast("⬇️ Downloading all media & links from this chat. Keep the app open — a big chat can take a while.")
++        let _ = (HBOLTSettings.hboltDownloadAllMediaAndLinks(account: account, peerId: peerId, threadId: threadId)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] count in
++            self?.hboltShowToast("✅ Loaded \(count) media & link items into this chat. Open the Media / Links tab to see them.")
++        })
++    }
++
++    private func hboltShowToast(_ text: String) {
++        self.controller?.present(UndoOverlayController(presentationData: self.presentationData, content: .universal(animation: "anim_topics", scale: 0.066, colors: [:], title: nil, text: text, customUndoText: nil, timeout: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .current)
++    }
++
+     func hboltSonicBulkStart() {
+         guard self.peerId.namespace != Namespaces.Peer.SecretChat else {
+             return

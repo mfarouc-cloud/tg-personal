@@ -1,0 +1,25 @@
+diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+index a6ac38e..6813aa9 100644
+--- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
++++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+@@ -2249,6 +2249,20 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+                         interfaceInteraction.beginMessageSelection(ids, { _ in })
+                     })
+                 })))
++                // HBOLT 0100: reach the "fill the whole chat from the server" action from inside the chat
++                // itself (long-press any message), not only from the shared-media menu. It pages the real
++                // history (messages / media / links) into this chat and only then clears the gaps.
++                actions.append(.action(ContextMenuActionItem(text: "⬇️ Show all of this chat (fill missing history)", icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
++                }, action: { _, f in
++                    f(.default)
++                    let hboltPresentationData = context.sharedContext.currentPresentationData.with { $0 }
++                    controllerInteraction.presentControllerInCurrent(UndoOverlayController(presentationData: hboltPresentationData, content: .universal(animation: "anim_topics", scale: 0.066, colors: [:], title: nil, text: "Filling in the full chat history from the server. This can take a while for large chats.", customUndoText: nil, timeout: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return true }), nil)
++                    let _ = (HBOLTSettings.hboltFillEntireHistory(account: context.account, peerId: message.id.peerId, threadId: message.threadId)
++                    |> deliverOnMainQueue).startStandalone(next: { count in
++                        controllerInteraction.presentControllerInCurrent(UndoOverlayController(presentationData: hboltPresentationData, content: .universal(animation: "anim_topics", scale: 0.066, colors: [:], title: nil, text: "Done. Pulled \(count) messages from the server into this chat.", customUndoText: nil, timeout: nil), elevatedLayout: false, animateInAsReplacement: true, action: { _ in return true }), nil)
++                    })
++                })))
+                 actions.append(.action(ContextMenuActionItem(text: "☑️ Select from here to latest (HBOLT)", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/SelectAll"), color: theme.actionSheet.primaryTextColor)
+                 }, action: { _, f in

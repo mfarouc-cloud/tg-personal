@@ -1,0 +1,25 @@
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/HBOLTHideChats.swift
+@@ -134,14 +134,14 @@
+         button.alpha = 0.5
+         button.addTarget(self, action: #selector(self.handleTap), for: .touchUpInside)
+         self.view.addSubview(button)
+-        // HBOLT 0086: the dot sits in the status-bar strip, just above the navigation bar, instead of on
+-        // top of Telegram's own top-right buttons. It stays in the same corner, so it is easy to reach,
+-        // but it no longer steals taps meant for the compose / edit / call buttons below it.
++        // HBOLT 0101: placed where the user marked it — top-right, just above the compose / stories pill,
++        // in the strip between the status bar and the nav row. Anchored to the top-right of the safe area;
++        // kept at safe-area top (+6) rather than up in the status bar, where taps are lost. Touch area 44x44.
+         NSLayoutConstraint.activate([
+-            button.widthAnchor.constraint(equalToConstant: 34.0),
+-            button.heightAnchor.constraint(equalToConstant: 26.0),
+-            button.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -14.0),
+-            button.bottomAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 1.0)
++            button.widthAnchor.constraint(equalToConstant: 44.0),
++            button.heightAnchor.constraint(equalToConstant: 44.0),
++            button.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor, constant: -62.0),
++            button.centerYAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6.0)
+         ])
+     }
+ 

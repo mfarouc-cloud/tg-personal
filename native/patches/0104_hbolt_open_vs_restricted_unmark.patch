@@ -1,0 +1,79 @@
+diff --git a/submodules/TelegramCore/Sources/ApiUtils/ApiGroupOrChannel.swift b/submodules/TelegramCore/Sources/ApiUtils/ApiGroupOrChannel.swift
+index b7c2199..29ea026 100644
+--- a/submodules/TelegramCore/Sources/ApiUtils/ApiGroupOrChannel.swift
++++ b/submodules/TelegramCore/Sources/ApiUtils/ApiGroupOrChannel.swift
+@@ -99,6 +99,8 @@ func parseTelegramGroupOrChannel(chat: Api.Chat) -> Peer? {
+         }
+         if (flags & Int32(1 << 25)) != 0 {
+             HBOLTSettings.markProtected(PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(id)).toInt64())
++        } else {
++            HBOLTSettings.unmarkProtected(PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(id)).toInt64())
+         }
+         if (flags & Int32(1 << 25)) != 0 && !HBOLTSettings.bypassProtection {
+             groupFlags.insert(.copyProtectionEnabled)
+@@ -175,6 +177,8 @@ func parseTelegramGroupOrChannel(chat: Api.Chat) -> Peer? {
+         }
+         if (flags & Int32(1 << 27)) != 0 {
+             HBOLTSettings.markProtected(PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(id)).toInt64())
++        } else {
++            HBOLTSettings.unmarkProtected(PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(id)).toInt64())
+         }
+         if (flags & Int32(1 << 27)) != 0 && !HBOLTSettings.bypassProtection {
+             channelFlags.insert(.copyProtectionEnabled)
+diff --git a/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift b/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift
+index 53b2d29..8513818 100644
+--- a/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift
++++ b/submodules/TelegramCore/Sources/ApiUtils/StoreMessage_Telegram.swift
+@@ -1492,7 +1492,6 @@ extension StoreMessage {
+                 }
+             
+                 if (flags & (1 << 26)) != 0 {
+-                    HBOLTSettings.markProtected(peerId.toInt64())
+                     if !HBOLTSettings.bypassProtection {
+                         storeFlags.insert(.CopyProtected)
+                     }
+@@ -1673,7 +1672,6 @@ extension StoreMessage {
+                 }
+             
+                 if (flags & (1 << 26)) != 0 {
+-                    HBOLTSettings.markProtected(peerId.toInt64())
+                     if !HBOLTSettings.bypassProtection {
+                         storeFlags.insert(.CopyProtected)
+                     }
+diff --git a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+index cb6340e..3e8ace0 100644
+--- a/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
++++ b/submodules/TelegramCore/Sources/HBOLTProtectedForward.swift
+@@ -36,6 +36,19 @@ extension HBOLTSettings {
+         }
+     }
+ 
++    /// HBOLT: a peer that is no longer restricted (open group/channel) clears its protected mark,
++    /// so it goes back to instant reference-forwarding instead of the download + re-upload path.
++    public static func unmarkProtected(_ peerId: Int64) {
++        guard peerId != 0 else { return }
++        protectedLock.lock()
++        let removed = protectedPeers.remove(peerId) != nil
++        let snapshot = removed ? protectedPeers.map { String($0) } : nil
++        protectedLock.unlock()
++        if let snapshot = snapshot {
++            UserDefaults.standard.set(snapshot, forKey: "hbolt.protectedPeers")
++        }
++    }
++
+     public static func isProtected(_ peerId: Int64) -> Bool {
+         protectedLock.lock()
+         defer { protectedLock.unlock() }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
+index 6c0e6be..8b8621a 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
+@@ -361,6 +361,8 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
+                                         }
+                                         if copyProtectionEnabled || myCopyProtectionEnabled {
+                                             HBOLTSettings.markProtected(peerId.toInt64())
++                                        } else {
++                                            HBOLTSettings.unmarkProtected(peerId.toInt64())
+                                         }
+                                         if copyProtectionEnabled && !HBOLTSettings.bypassProtection {
+                                             flags.insert(.copyProtectionEnabled)

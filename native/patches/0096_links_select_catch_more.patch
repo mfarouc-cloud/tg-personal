@@ -1,0 +1,70 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+index 93925c1..7001b3a 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+@@ -219,13 +219,22 @@ public extension HBOLTSettings {
+     /// Only collects ids for selection: nothing is opened, joined or fetched from the links themselves.
+     /// Emits the on-device list first, then the full server list merged in (no cap).
+     static func allLinkIdsComplete(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
++        // HBOLT 0096: the server's URL index (inputMessagesFilterUrl) misses some links — bare domains,
++        // t.me / tg:// invite links written as plain text, and links in messages whose preview was off.
++        // So we also scan the on-device history directly for any message that carries a link, and merge
++        // that with the server list. Still selection only: nothing is opened, joined or fetched.
+         let local: Signal<[MessageId], NoError> = account.postbox.transaction { transaction -> [MessageId] in
+-            let found = transaction.hboltLaterIndicesWithTag(peerId: peerId, namespace: Namespaces.Message.Cloud, tag: .webPage, from: MessageIndex.lowerBound(peerId: peerId, namespace: Namespaces.Message.Cloud), limit: 1_000_000)
+-            var sorted = found.sorted(by: { $0 > $1 })
+-            if let threadId = threadId {
+-                sorted = sorted.filter { transaction.getMessage($0.id)?.threadId == threadId }
++            var ids: [MessageId] = []
++            transaction.withAllMessages(peerId: peerId, namespace: Namespaces.Message.Cloud) { message in
++                if let threadId = threadId, message.threadId != threadId {
++                    return true
++                }
++                if hboltMessageHasLink(message) {
++                    ids.append(message.id)
++                }
++                return true
+             }
+-            return sorted.map { $0.id }
++            return ids.sorted(by: { $0.id > $1.id })
+         }
+         return local
+         |> mapToSignal { local -> Signal<[MessageId], NoError> in
+@@ -237,6 +246,37 @@ public extension HBOLTSettings {
+         }
+     }
+ 
++    /// HBOLT 0096: true if the message carries a link — a web-page preview, or a URL-ish token in its
++    /// text / caption (http, https, www, t.me, tg://). Catches links Telegram's URL search index skips.
++    private static func hboltMessageHasLink(_ message: Message) -> Bool {
++        for media in message.media {
++            if media is TelegramMediaWebpage {
++                return true
++            }
++        }
++        let text = message.text.lowercased()
++        if text.isEmpty {
++            return false
++        }
++        if text.contains("http://") || text.contains("https://") || text.contains("www.") || text.contains("t.me/") || text.contains("tg://") {
++            return true
++        }
++        // Hidden hyperlinks (visible text is not a URL): look for a url carried in a text entity.
++        for attribute in message.attributes {
++            if let entities = attribute as? TextEntitiesMessageAttribute {
++                for entity in entities.entities {
++                    if case .TextUrl = entity.type {
++                        return true
++                    }
++                    if case .Url = entity.type {
++                        return true
++                    }
++                }
++            }
++        }
++        return false
++    }
++
+     static func allMediaIds(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
+         return account.postbox.transaction { transaction -> [MessageId] in
+             var indices = Set<MessageIndex>()

@@ -1,0 +1,150 @@
+diff --git a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+index a1e6591..582bfad 100644
+--- a/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
++++ b/submodules/TelegramCore/Sources/HBOLTBulkSelect.swift
+@@ -289,6 +289,114 @@ public extension HBOLTSettings {
+         }
+     }
+ 
++    /// HBOLT 0098: fill a chat's MISSING history with the REAL messages. A chat you never scrolled to
++    /// the top of has "holes" (missing date ranges), so not all of its content is shown. This pages the
++    /// real messages from the server (messages.getHistory — actual text / media / links, never a
++    /// placeholder), stores them, and only when the whole chat was read cleanly does it clear the holes
++    /// so the timeline (and the Media / Links tabs) show everything contiguously. On a network error it
++    /// keeps what it fetched but does NOT clear holes, so a gap is never hidden. Returns items stored.
++    static func hboltFillEntireHistory(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<Int, NoError> {
++        return account.postbox.transaction { transaction -> (Api.InputPeer, Bool)? in
++            guard let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) else {
++                return nil
++            }
++            return (inputPeer, peer.isForumOrMonoForum)
++        }
++        |> mapToSignal { value -> Signal<Int, NoError> in
++            guard let (inputPeer, isForum) = value else {
++                return .single(0)
++            }
++            return hboltDrainFullHistory(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, offsetId: 0, topId: nil, count: 0)
++            |> mapToSignal { total, completeTopId -> Signal<Int, NoError> in
++                guard let completeTopId = completeTopId, completeTopId > 0 else {
++                    // Incomplete (error, or nothing fetched): never clear holes — don't hide a gap.
++                    return .single(total)
++                }
++                return account.postbox.transaction { transaction -> Int in
++                    transaction.removeHole(peerId: peerId, threadId: threadId, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... completeTopId)
++                    for tag in (hboltMediaTags + [.webPage]) {
++                        transaction.removeHole(peerId: peerId, threadId: threadId, namespace: Namespaces.Message.Cloud, space: .tag(tag), range: 1 ... completeTopId)
++                    }
++                    return total
++                }
++            }
++        }
++    }
++
++    // HBOLT 0098: page the whole history, newest -> oldest. Returns (items stored, topId) where topId is
++    // the chat's newest id and is non-nil ONLY when the read reached the top cleanly (safe to clear holes
++    // up to it). A network error returns nil topId so the caller leaves the holes in place.
++    private static func hboltDrainFullHistory(account: Account, inputPeer: Api.InputPeer, isForum: Bool, threadId: Int64?, offsetId: Int32, topId: Int32?, count: Int) -> Signal<(Int, Int32?), NoError> {
++        let accountPeerId = account.peerId
++        return account.network.request(Api.functions.messages.getHistory(peer: inputPeer, offsetId: offsetId, offsetDate: 0, addOffset: 0, limit: 100, maxId: Int32.max - 1, minId: 0, hash: 0))
++        |> map(Optional.init)
++        |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in
++            return .single(nil)
++        }
++        |> mapToSignal { result -> Signal<(Int, Int32?), NoError> in
++            guard let result = result else {
++                return .single((count, nil))
++            }
++            let apiMessages: [Api.Message]
++            let chats: [Api.Chat]
++            let users: [Api.User]
++            switch result {
++            case let .channelMessages(data):
++                apiMessages = data.messages
++                chats = data.chats
++                users = data.users
++            case let .messages(data):
++                apiMessages = data.messages
++                chats = data.chats
++                users = data.users
++            case let .messagesSlice(data):
++                apiMessages = data.messages
++                chats = data.chats
++                users = data.users
++            case .messagesNotModified:
++                apiMessages = []
++                chats = []
++                users = []
++            }
++            let rawCount = apiMessages.count
++            return account.postbox.transaction { transaction -> (Int, Int32?, Int32?) in
++                let parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
++                updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
++                var stored = 0
++                var lowest: Int32?
++                var highest: Int32?
++                var toStore: [StoreMessage] = []
++                for apiMessage in apiMessages {
++                    guard let message = StoreMessage(apiMessage: apiMessage, accountPeerId: accountPeerId, peerIsForum: isForum), case let .Id(id) = message.id else {
++                        continue
++                    }
++                    if let threadId = threadId, message.threadId != threadId {
++                        continue
++                    }
++                    lowest = min(lowest ?? id.id, id.id)
++                    highest = max(highest ?? id.id, id.id)
++                    if transaction.getMessage(id) == nil {
++                        toStore.append(message)
++                    }
++                    stored += 1
++                }
++                if !toStore.isEmpty {
++                    let _ = transaction.addMessages(toStore, location: .Random)
++                }
++                return (stored, lowest, highest)
++            }
++            |> mapToSignal { pageStored, lowest, highest -> Signal<(Int, Int32?), NoError> in
++                let newTop = topId ?? highest
++                let total = count + pageStored
++                guard let lowest = lowest, rawCount >= 100 else {
++                    // Empty or short page => reached the top cleanly.
++                    return .single((total, newTop))
++                }
++                return hboltDrainFullHistory(account: account, inputPeer: inputPeer, isForum: isForum, threadId: threadId, offsetId: lowest, topId: newTop, count: total)
++            }
++        }
++    }
++
+     static func allMediaIds(account: Account, peerId: PeerId, threadId: Int64? = nil) -> Signal<[MessageId], NoError> {
+         return account.postbox.transaction { transaction -> [MessageId] in
+             var indices = Set<MessageIndex>()
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+index bb944a2..40c6c4c 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenDisplayMediaGalleryContextMenu.swift
+@@ -358,7 +358,7 @@ extension PeerInfoScreenNode {
+                     a(.default)
+                     self?.hboltCleanSaveResumeTap()
+                 })))
+-                items.append(.action(ContextMenuActionItem(text: "⬇️ Download all media & links here", icon: { theme in
++                items.append(.action(ContextMenuActionItem(text: "⬇️ Show all of this chat (fill missing history)", icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.contextMenu.primaryColor)
+                 }, action: { [weak self] _, a in
+                     a(.default)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+index e602359..654eed2 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenMessageActions.swift
+@@ -577,10 +577,10 @@ extension PeerInfoScreenNode {
+         let account = self.context.account
+         let peerId = self.peerId
+         let threadId = self.chatLocation.threadId
+-        self.hboltShowToast("⬇️ Downloading all media & links from this chat. Keep the app open — a big chat can take a while.")
+-        let _ = (HBOLTSettings.hboltDownloadAllMediaAndLinks(account: account, peerId: peerId, threadId: threadId)
++        self.hboltShowToast("⬇️ Filling the missing history of this chat with the real messages, media and links. Keep the app open — a big chat can take a while.")
++        let _ = (HBOLTSettings.hboltFillEntireHistory(account: account, peerId: peerId, threadId: threadId)
+         |> deliverOnMainQueue).startStandalone(next: { [weak self] count in
+-            self?.hboltShowToast("✅ Loaded \(count) media & link items into this chat. Open the Media / Links tab to see them.")
++            self?.hboltShowToast("✅ Added \(count) real messages to this chat. Everything that was missing should now show in the chat and in the Media / Links tabs.")
+         })
+     }
+ 

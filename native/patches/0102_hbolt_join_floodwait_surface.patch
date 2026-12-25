@@ -1,0 +1,35 @@
+diff --git a/submodules/JoinLinkPreviewUI/Sources/JoinLinkPreviewController.swift b/submodules/JoinLinkPreviewUI/Sources/JoinLinkPreviewController.swift
+index 4e92986..ec52a39 100644
+--- a/submodules/JoinLinkPreviewUI/Sources/JoinLinkPreviewController.swift
++++ b/submodules/JoinLinkPreviewUI/Sources/JoinLinkPreviewController.swift
+@@ -187,7 +187,7 @@ public final class LegacyJoinLinkPreviewController: ViewController {
+                     case .flood:
+                         strongSelf.present(textAlertController(context: strongSelf.context, title: nil, text: strongSelf.presentationData.strings.TwoStepAuth_FloodError, actions: [TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+                     case .generic:
+-                        break
++                        strongSelf.present(textAlertController(context: strongSelf.context, title: nil, text: "Couldn't open this link. It may be invalid, expired, or temporarily rate-limited - try again shortly.", actions: [TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+                 }
+                 strongSelf.dismiss()
+             }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/JoinLink.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/JoinLink.swift
+index 6d59087..6156148 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/JoinLink.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/JoinLink.swift
+@@ -121,7 +121,7 @@ public enum ExternalJoiningChatState {
+ }
+ 
+ func _internal_joinChatInteractively(with hash: String, account: Account) -> Signal<InternalJoinLinkResult, JoinLinkError> {
+-    return account.network.request(Api.functions.messages.importChatInvite(hash: hash), automaticFloodWait: true)
++    return account.network.request(Api.functions.messages.importChatInvite(hash: hash), automaticFloodWait: false)
+     |> mapError { error -> JoinLinkError in
+         switch error.errorDescription {
+             case "CHANNELS_TOO_MUCH":
+@@ -206,7 +206,7 @@ private func hboltParseFloodSeconds(_ description: String) -> Int {
+ }
+ 
+ private func hboltCheckChatInvite(account: Account, hash: String, attempt: Int) -> Signal<Api.ChatInvite?, JoinLinkInfoError> {
+-    return account.network.request(Api.functions.messages.checkChatInvite(hash: hash), automaticFloodWait: true)
++    return account.network.request(Api.functions.messages.checkChatInvite(hash: hash), automaticFloodWait: false)
+     |> map(Optional.init)
+     |> `catch` { error -> Signal<Api.ChatInvite?, JoinLinkInfoError> in
+         let description = error.errorDescription ?? ""

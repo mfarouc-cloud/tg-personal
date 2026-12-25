@@ -35,6 +35,65 @@ Topic check (round 2): every HBOLT send path (protected / albums / View Once rew
 
 Verified here: all 93 patches apply cleanly on the pinned commit. Not compiled.
 
+## Round 9 — patch 0102 (prepared, not built)
+
+- **0102 hide_dot_next_to_chats_title** — user asked for the hide dot right next to the "Chats" title
+  (by the trailing "s"). Moved from the right edge / mid-height (0099) to centerX + 40, centerY at
+  safe-area top + 22 (the nav-bar title's own height, inside the safe area so taps still register).
+  Clear of the compose / stories buttons near the right edge. Touch area stays 44x44.
+
+## Round 8 — patches 0100-0101 (prepared, not built)
+
+- **0100 select_all_floodwait_retry_no_truncation** — root cause of "Select all links/media" missing items
+  (e.g. 1009 of 1155 links): the server drains (`hboltDrainServerMedia`, and the 0098 history fill
+  `hboltDrainFullHistory`) caught ANY request error with `.single(nil)` and returned whatever had been
+  collected so far. Draining 1000+ items fires FLOOD_WAIT, so the drain stopped early and silently
+  truncated. Both drains now parse `FLOOD_WAIT_n`, wait n seconds (capped 90s) and retry the SAME page,
+  with a short backoff for other transient errors; the retry budget (8) resets each successful page, so
+  only a persistent failure gives up. Result: Select-all and the history fill reach every page.
+- **0101 show_all_from_inside_chat** — the "fill missing history" action was only in the shared-media
+  menu. It is now also in the in-chat long-press menu (next to Select all links/media), so it is reachable
+  from inside the group. Shows a start toast and a "Pulled N messages" completion toast.
+
+## Round 7 — patch 0099 (prepared, not built)
+
+- **0099 hide_dot_reachable_and_tappable** — the "hide everything" dot was pinned with its bottom at the
+  safe-area TOP (0086), which pushed the whole 34x26 button ABOVE the safe area: too high to reach, and
+  up in the status-bar strip taps did not register. It now sits on the right edge at mid-height, fully
+  inside the safe area, with a 44x44 touch target — reachable by thumb, clear of the top navigation
+  buttons and the bottom compose button. Function (tap -> hide) was already correct; only placement
+  changed.
+
+## Round 6 — patches 0097–0098 (prepared, not built)
+
+- **0097 download_all_media_and_links_into_chat** — first take (superseded by 0098): pulled the chat's
+  media + links into the local store. Kept in the stack; the menu action now runs 0098 instead.
+- **0098 fill_missing_history_real_content** — the real fix for "not all of the chat shows / missing
+  dates". A chat you never scrolled to the top of has history "holes" (missing ranges), so part of its
+  content never appears. The menu action **"⬇️ Show all of this chat (fill missing history)"** now pages
+  the REAL messages from the server (`messages.getHistory` — actual text / media / links, never a
+  placeholder), stores them, and — only when the whole chat was read cleanly — clears the holes
+  (`.everywhere` + each media/`.webPage` tag space) so the timeline AND the Media / Links tabs show
+  everything contiguously. On a network error it keeps what it fetched but leaves the holes in place, so
+  a gap is never hidden behind a false "complete". Shows a start toast and an "added N real messages"
+  toast. The forum-topic (threadId) case is filtered but the primary path is a whole non-forum chat.
+
+## Round 5 — patches 0095–0096 (built on request)
+
+- **0095 show_deleted_messages_marker_and_keep_cleared_history** — "🗂 Keep deleted messages" now does
+  two things it did not before:
+  - **(a) a visible tag.** When someone deletes a message (private chat, group or channel) it is kept and
+    a small "🗑️ deleted" line is appended to it, so kept messages are obvious instead of silently staying.
+    The keep/mark decision was moved to `replayFinalState` (where a DB transaction exists); the delete
+    update is turned into an in-place edit rather than a row removal. Scheduled / quick-reply deletes are
+    never kept (those are your own). Appending at the end keeps every text-entity offset valid.
+  - **(b) bulk history clears.** A channel clearing its history (`updateChannelAvailableMessages` /
+    availableMinId) no longer wipes your local copies while the feature is on.
+- **0096 links_select_catch_more** — "🔗 Select all links" now also scans the on-device history for any
+  message carrying a link (web-page preview, or http/https/www/t.me/tg:// in the text, or a Url/TextUrl
+  text entity), merged with Telegram's URL search. This catches links the server URL index skips (bare
+  domains, plain-text invite links, previews turned off). Still selection only.
+
 ## Round 4 — patches 0093–0094 (NOT built; build only when the owner says so)
 
 - **0093 durable_parallel_transfers_zero_loss** — one transfer engine for Clean Save, Collect, Sonic,
